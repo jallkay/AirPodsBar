@@ -218,8 +218,10 @@ public static class UsbIpServer
         // The controller takes an ACL packet only when it has a free buffer; if it stops freeing them, every
         // later write (Windows' and ours) queues behind the stuck one and Bluetooth goes dead.
         public long OutWriteSince;
-        public bool StallLogged;
-        public void OutWriteBegin() { StallLogged = false; Interlocked.Exchange(ref OutWriteSince, DateTime.UtcNow.Ticks); }
+        public bool StallLogged, StallFreed;
+        public byte[] OutWriteData;                 // the packet being written (for the stall report)
+        public long InjectedDisconnectUntilMs;      // our own HCI_Disconnect: its Command Status is not for Windows
+        public void OutWriteBegin(byte[] data) { StallLogged = false; StallFreed = false; OutWriteData = data; Interlocked.Exchange(ref OutWriteSince, DateTime.UtcNow.Ticks); }
         public void OutWriteEnd(int len)
         {
             long t0 = Interlocked.Exchange(ref OutWriteSince, 0);
@@ -694,18 +696,38 @@ public static class UsbIpServer
     // Bulk OUT: Windows ACL interleaved with our injected AAP ACL
     // ------------------------------------------------------------------------------------------
 
-    const double StallLogSeconds = 3, StallKillSeconds = 15;
+    // A stuck write means the controller's ACL buffers are full of packets for a link whose far end has stopped
+    // taking them (the AirPods busy with the iPhone). Windows gives up on the write after 5 s anyway. So at 4 s
+    // that one link is disconnected (HCI_Disconnect on the control endpoint, which never queues behind bulk OUT):
+    // the controller drops its packets, the write goes through, Windows sees an ordinary disconnect and the
+    // AirPods can connect again within a second. Only if that doesn't free it is the whole adapter re-attached.
+    const double StallLogSeconds = 3, StallFreeSeconds = 4, StallKillSeconds = 15;
     static void CheckOutStall(Session ss, BulkOutQueue q)
     {
         long t0 = Interlocked.Read(ref ss.OutWriteSince);
         if (t0 == 0) return;
         double secs = (DateTime.UtcNow.Ticks - t0) / 1e7;
+        byte[] stuck = ss.OutWriteData;
+        int handle = stuck != null && stuck.Length >= 4 ? (stuck[0] | (stuck[1] << 8)) & 0x0FFF : -1;
         if (secs >= StallLogSeconds && !ss.StallLogged)
         {
             ss.StallLogged = true;
             int inFlight = -1;
             try { lock (ss.MitmLock) inFlight = ss.Mitm.TotalClassicInFlight(); } catch { }
-            ss.Log(string.Format("[stall] controller has not taken a bulk OUT write for {0:0.0} s (Classic ACL in flight by our count: {1})", secs, inFlight));
+            string what = stuck == null ? "?" : "handle 0x" + handle.ToString("X3") + ", " + stuck.Length + " bytes"
+                + (stuck.Length >= 8 ? ", L2CAP CID 0x" + (stuck[6] | (stuck[7] << 8)).ToString("X4") : "")
+                + ": " + BitConverter.ToString(stuck, 0, Math.Min(16, stuck.Length)).Replace("-", "");
+            ss.Log(string.Format("[stall] controller has not taken a bulk OUT write for {0:0.0} s ({1}; Classic ACL in flight by our count: {2})", secs, what, inFlight));
+        }
+        if (secs >= StallFreeSeconds && !ss.StallFreed && handle >= 0)
+        {
+            ss.StallFreed = true;
+            byte[] cmd = { 0x06, 0x04, 3, (byte)handle, (byte)(handle >> 8), 0x13 };   // HCI_Disconnect, remote user terminated
+            byte[] setup = { 0x20, 0, 0, 0, ss.Usb.Meta.MainInterfaceNumber, 0, (byte)cmd.Length, 0 };
+            Interlocked.Exchange(ref ss.InjectedDisconnectUntilMs, NowMs + 3000);
+            int n; string err;
+            bool ok = ss.Usb.ControlTransfer(setup, cmd, out n, out err);
+            ss.Log("[stall] disconnecting link 0x" + handle.ToString("X3") + " to free the controller's buffers" + (ok ? "" : " FAILED: " + err));
         }
         if (secs >= StallKillSeconds)
         {
@@ -748,7 +770,7 @@ public static class UsbIpServer
 
                 int written;
                 UsbPipeError err;
-                ss.OutWriteBegin();
+                ss.OutWriteBegin(job.Data);
                 bool ok = usb.WritePipe(job.PipeId, job.Data, job.Data.Length, io, out written, out err);
                 ss.OutWriteEnd(job.Data.Length);
                 if (begun && !(ok && written == job.Data.Length))
@@ -875,7 +897,7 @@ public static class UsbIpServer
     {
         int written;
         UsbPipeError err;
-        ss.OutWriteBegin();
+        ss.OutWriteBegin(acl);
         bool ok = ss.Usb.WritePipe(ss.Usb.Meta.BulkOutEp, acl, acl.Length, io, out written, out err);
         ss.OutWriteEnd(acl.Length);
         if (ok && written == acl.Length) return true;
@@ -990,6 +1012,14 @@ public static class UsbIpServer
             ss.Log("[usbip] BLE report parse error: " + ex.Message);
         }
 
+        // The Command Status for our own stall-recovery HCI_Disconnect is not Windows' to see.
+        if (slice.Length >= 6 && slice[0] == 0x0F && slice[4] == 0x06 && slice[5] == 0x04
+            && Interlocked.Read(ref ss.InjectedDisconnectUntilMs) > NowMs)
+        {
+            Interlocked.Exchange(ref ss.InjectedDisconnectUntilMs, 0);
+            ss.Log("[stall] controller accepted the disconnect (status 0x" + slice[2].ToString("X2") + ")");
+            return null;
+        }
         MitmEventAction action = MitmEventAction.Forward(slice);
         bool stateChanged = false, wakeOut = false;
         lock (ss.MitmLock)

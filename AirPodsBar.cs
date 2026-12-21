@@ -37,7 +37,8 @@ class PodState
     public bool LeftSrc;
     // byte 10 (per LibrePods): what the AirPods' connection to their current source is doing
     public int Conn = -1;
-    public bool OnCall { get { return Conn == 0x06 || Conn == 0x07 || Conn == 0x09; } }    // call, ringing, hanging up
+    // call, ringing. (0x09 is not a call: the AirPods report it while a second device - this PC - joins.)
+    public bool OnCall { get { return Conn == 0x06 || Conn == 0x07; } }
     public bool Music { get { return Conn == 0x05; } }
     public PodState Clone() { return (PodState)MemberwiseClone(); }
     public bool AnyInEar { get { return LEar || REar; } }

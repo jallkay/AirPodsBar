@@ -75,7 +75,13 @@ partial class App
         };
         link.IncomingAcl += () => ui.BeginInvoke(new Action(() => Log("AirPods are connecting (ACL request)")));
         aap.Changed += what => OnAap(what);
-        aap.RelayFromHost += (sender, giveUp) => Log("relay from " + HostName(sender) + ": " + (giveUp ? "wants the audio" : "show nearby UI"));
+        aap.RelayFromHost += (sender, giveUp) =>
+        {
+            Log("relay from " + HostName(sender) + ": " + (giveUp ? "wants the audio" : "show nearby UI"));
+            // You moved the audio on the iPhone: whatever take this PC had in progress is over. Without this the
+            // next "hosts" update re-sent our take-over and the audio bounced straight back to the PC.
+            if (giveUp) EndTake();
+        };
         link.Start();
     }
 
@@ -120,6 +126,8 @@ partial class App
         {
             case "owns":
                 Log("audio route: " + (aap.OwnsConnection == 1 ? "this PC" : "another device"));
+                // The take is over once it arrived, or when another device has the route well after we asked
+                if (aap.OwnsConnection == 1 || (now - takeSentAt).TotalSeconds > 3) EndTake();
                 if (aap.OwnsConnection == 1) OnRouteToPc();
                 else OnRouteAway();
                 break;
@@ -185,6 +193,7 @@ partial class App
     // channel opens, and the relay to the iPhone once the AirPods have said which host it is.
     DateTime pendingTakeAt = DateTime.MinValue; string pendingTakeWhy; string relayedTo; DateTime relayedAt = DateTime.MinValue;
     bool TakePending { get { return (DateTime.Now - pendingTakeAt).TotalSeconds < 30; } }
+    void EndTake() { pendingTakeAt = DateTime.MinValue; takeSentAt = DateTime.MinValue; }
 
     void SendTakeSignals(string why)
     {
