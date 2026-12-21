@@ -390,7 +390,7 @@ partial class App
 
     // sound routing / media
     Guid container; volatile string podsEp; volatile bool podsActive, pcAudible;
-    List<string> connectMuted; readonly object muteLock = new object();
+    List<string> connectMuted; int connectMuteGen; readonly object muteLock = new object();
     readonly object audioLock = new object();
     List<GSession> handoffPaused, resumeOnConnect, earPaused; DateTime handoffAt = DateTime.MinValue, earPausedAt, resumeSetAt; int earPausedCount;
     DispatcherTimer phaseTimer;
@@ -1089,6 +1089,7 @@ partial class App
     // would still play through the speakers. Keep them muted for that window (max 35 s).
     void BeginConnectMute()
     {
+        int gen;
         lock (muteLock)
         {
             if (connectMuted != null || podsActive) return;
@@ -1096,13 +1097,15 @@ partial class App
             foreach (var id in AudioRouting.ActiveRender())
                 if (id != podsEp && !AudioRouting.IsMuted(id)) { AudioRouting.SetMute(id, true); muted.Add(id); }
             connectMuted = muted;
+            gen = ++connectMuteGen;
             try { System.IO.File.WriteAllLines(MutePath, muted); } catch { }
             Log("speakers muted until the AirPods' audio is ready (" + muted.Count + ")");
         }
+        // Only this mute's own timer may end it: an earlier attempt's timer must not cut a later one short.
         System.Threading.ThreadPool.QueueUserWorkItem(_ =>
         {
             System.Threading.Thread.Sleep(35000);
-            if (connectMuted == null) return;
+            lock (muteLock) if (connectMuted == null || connectMuteGen != gen) return;
             Log("AirPods audio didn't come up within 35 s; speakers back on");
             EndConnectMute();
             ui.BeginInvoke(new Action(() =>
