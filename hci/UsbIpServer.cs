@@ -83,6 +83,8 @@ public static class UsbIpServer
     internal static readonly Stopwatch Clock = Stopwatch.StartNew();
     static long lastStatusPublishMs = -100000;
     static long a2dpOutLogCount, unlinkLogCount, urbTraceCount, lastBleLogMs = -100000;
+    // once a minute: how many LE advertising events came in and how many Apple proximity adverts went to the app
+    static long bleAdvEvents, bleOtherSub, bleProximity, bleStatsAtMs = -1; static int bleLastSub = -1;
 
     internal static long NowMs { get { return Clock.ElapsedMilliseconds; } }
     static string Elapsed { get { return (Clock.ElapsedMilliseconds / 1000.0).ToString("0.000"); } }
@@ -963,14 +965,23 @@ public static class UsbIpServer
         TraceHciEvent(ss, slice);
         try
         {
+            if (slice.Length >= 3 && slice[0] == 0x3E)
+            {
+                if (slice[2] == 0x02 || slice[2] == 0x0D) Interlocked.Increment(ref bleAdvEvents);
+                else { Interlocked.Increment(ref bleOtherSub); bleLastSub = slice[2]; }
+            }
+            long nowMs = NowMs;
+            if (bleStatsAtMs < 0) bleStatsAtMs = nowMs;
+            else if (nowMs - bleStatsAtMs >= 60000)
+            {
+                bleStatsAtMs = nowMs;
+                ss.Log("[ble] last minute: " + Interlocked.Exchange(ref bleAdvEvents, 0) + " LE advertising events, "
+                    + Interlocked.Exchange(ref bleProximity, 0) + " AirPods proximity adverts passed to the app"
+                    + (bleOtherSub > 0 ? ", " + Interlocked.Exchange(ref bleOtherSub, 0) + " other LE events (last 0x" + bleLastSub.ToString("X2") + ")" : ""));
+            }
             BleProximityReports.Visit(slice, delegate(int rssi, ulong addr, byte[] tlv)
             {
-                long now = NowMs;
-                if (tlv.Length >= 5 && tlv[3] == 0x30 && tlv[4] == 0x20 && now - Interlocked.Read(ref lastBleLogMs) >= 2000)
-                {
-                    Interlocked.Exchange(ref lastBleLogMs, now);
-                    ss.Log("[hci +" + Elapsed + "s] BLE 0x2030 rssi=" + rssi);
-                }
+                Interlocked.Increment(ref bleProximity);
                 try { ss.Sink.BleProximity(rssi, addr, tlv); } catch { }
             });
         }

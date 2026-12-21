@@ -580,7 +580,7 @@ partial class App
                 else if (k == "ear_pause") earPause = v == "1";
                 else if (k == "ear_pause_mode" && (v == "one" || v == "both")) earPauseMode = v;
                 else if (k == "tray_battery") trayBattery = v == "1";
-                else if (k == "handoff_name" && v.Length > 0) handoffName = v;
+                else if (k == "handoff_name" && v.Length > 0 && v != "Mac") handoffName = v;   // "Mac" was the old default
                 else if (k == "keys")
                 {
                     try
@@ -720,6 +720,7 @@ partial class App
             if (addr != null) selfMac = addr;
             Log("Bluetooth adapter changed: AirPods re-found (devnode=" + devNode + ", audio filters " + (f.Count == 0 ? "NOT FOUND" : "found") +
                 ", this PC's address " + (selfMac == null ? "unknown" : "known") + ")");
+            RestartWatcher();
             RefreshTray(); if (popup.IsVisible) RenderPopup();
         }));
     }
@@ -1296,8 +1297,34 @@ partial class App
     // Windows' BLE scanner. When the radio goes away and comes back (the AirPodsBar service moving the adapter,
     // sleep, driver updates) the old watcher object can't scan again, so each restart makes a new one.
     int watcherFails; DateTime watcherLogAt = DateTime.MinValue; string watcherLastErr;
+    // A watcher can also go deaf without stopping: when the Bluetooth service restarts under it (the AirPodsBar
+    // service does that after moving the adapter) it keeps saying "Started" and never delivers again. So one
+    // that has heard nothing for 30 s is replaced, and any change of adapter replaces it at once.
+    DateTime watcherHeardAt = DateTime.Now, watcherStartedAt = DateTime.Now; DispatcherTimer watcherCheck; int deafRestarts;
+    void CheckWatcherAlive()
+    {
+        var now = DateTime.Now;
+        if (quitting || watcher == null) return;
+        if ((now - watcherHeardAt).TotalSeconds < 30 || (now - watcherStartedAt).TotalSeconds < 30) return;
+        deafRestarts++;
+        if (deafRestarts <= 3 || deafRestarts % 20 == 0) Log("BLE watcher heard nothing for 30 s: starting a fresh one");
+        RestartWatcher();
+    }
+    void RestartWatcher()
+    {
+        var old = watcher; watcher = null;
+        if (old != null) try { old.Stop(); } catch { }
+        StartWatcher();
+    }
     void StartWatcher()
     {
+        watcherStartedAt = DateTime.Now;
+        if (watcherCheck == null)
+        {
+            watcherCheck = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
+            watcherCheck.Tick += delegate { CheckWatcherAlive(); };
+            watcherCheck.Start();
+        }
         var w = new global::Windows.Devices.Bluetooth.Advertisement.BluetoothLEAdvertisementWatcher();
         w.ScanningMode = global::Windows.Devices.Bluetooth.Advertisement.BluetoothLEScanningMode.Active;
         // Let Windows drop everything except Apple "proximity pairing" adverts before they reach .NET:
@@ -1309,6 +1336,8 @@ partial class App
         w.Received += (s, e) =>
         {
             watcherFails = 0;
+            watcherHeardAt = DateTime.Now;
+            if (deafRestarts > 0) { int n = deafRestarts; deafRestarts = 0; if (n >= 1) ui.BeginInvoke(new Action(() => Log("BLE watcher hearing adverts again"))); }
             if ((DateTime.Now - pipeBleAt).TotalSeconds < 5) return;      // the AirPodsBar service is delivering these
             foreach (var md in e.Advertisement.ManufacturerData)
             {

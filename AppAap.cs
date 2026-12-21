@@ -16,7 +16,30 @@ partial class App
 {
     AapLink link; readonly AapState aap = new AapState();
     static readonly Dictionary<string, int> ModeVerbs = new Dictionary<string, int> { { "off", 1 }, { "anc", 2 }, { "transparency", 3 }, { "adaptive", 4 } };
-    string selfMac, selfName = "Mac", handoffName = "Mac";
+    string selfMac, selfName = "Mac", handoffName = DefaultHandoffName();
+
+    // What your iPhone shows in "Moved to ...": this PC's maker and model ("Razer Blade 14"), as Windows
+    // reads it from the firmware. Can be changed with handoff_name= in settings.txt.
+    static string DefaultHandoffName()
+    {
+        try
+        {
+            using (var k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(@"HARDWARE\DESCRIPTION\System\BIOS"))
+            {
+                string maker = ((k == null ? null : k.GetValue("SystemManufacturer") as string) ?? "").Trim();
+                string model = ((k == null ? null : k.GetValue("SystemProductName") as string) ?? "").Trim();
+                int cut = model.IndexOf(" - "); if (cut > 0) model = model.Substring(0, cut).Trim();
+                foreach (var junk in new[] { "Inc.", "Inc", "Corporation", "Corp.", "Co., Ltd.", "Ltd.", "Technology", "International" })
+                    if (maker.EndsWith(" " + junk)) maker = maker.Substring(0, maker.Length - junk.Length - 1).Trim();
+                if (model.Length == 0 || model.IndexOf("filled", StringComparison.OrdinalIgnoreCase) >= 0 || model.IndexOf("System Product", StringComparison.OrdinalIgnoreCase) >= 0)
+                    return "Windows PC";
+                string name = maker.Length > 0 && !model.StartsWith(maker, StringComparison.OrdinalIgnoreCase) && maker.IndexOf("filled", StringComparison.OrdinalIgnoreCase) < 0
+                    ? maker + " " + model : model;
+                return name.Length > 40 ? name.Substring(0, 40).Trim() : name;
+            }
+        }
+        catch { return "Windows PC"; }
+    }
     readonly HashSet<string> greetedHosts = new HashSet<string>();
     string prevDefault;                       // Windows' output before we moved it to the AirPods
     internal DateTime pipeBleAt = DateTime.MinValue;
@@ -192,7 +215,28 @@ partial class App
         }
         string target = OtherHost();
         takeSentAt = DateTime.Now;
+        relayedTo = null;          // every press tells the other host again
         Log("taking the audio route (" + why + ")" + (target == null ? "" : " from " + HostName(target)));
+        // The Apple messages go out first, on a thread of their own: nothing (media controls, the thread pool)
+        // may hold them up. If the AirPods haven't moved the route a moment later, they are sent again.
+        DateTime mark = takeSentAt;
+        var tx = new System.Threading.Thread(() =>
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            link.Send(AapPackets.OwnsConnection(true));
+            SendTakeRelay();
+            if (sw.ElapsedMilliseconds > 300) Log("take-over messages took " + sw.ElapsedMilliseconds + " ms to hand to the service");
+            foreach (int wait in new[] { 1500, 2500, 4000 })
+            {
+                System.Threading.Thread.Sleep(wait);
+                if (takeSentAt != mark || aap.OwnsConnection == 1 || link == null || !link.AapOpen) return;
+                relayedTo = null;
+                link.Send(AapPackets.OwnsConnection(true));
+                SendTakeRelay();
+                Log("route not moved yet: take-over sent again");
+            }
+        }) { IsBackground = true, Name = "take" };
+        tx.Start();
         Task.Run(() =>
         {
             if (why != "auto")
@@ -205,8 +249,6 @@ partial class App
                 string n; var p = MediaCtl.PausePlaying(out n);
                 if (p.Count > 0) { resumeOnConnect = p; resumeSetAt = DateTime.Now; }
             }
-            link.Send(AapPackets.OwnsConnection(true));
-            SendTakeRelay();
             // Windows' stereo link may have been dropped while the iPhone played: bring it back
             if (AudioRouting.FindA2dp(container) == null)
             {
