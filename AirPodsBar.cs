@@ -1269,9 +1269,14 @@ partial class App
             var since = lastSound > connectedAt ? lastSound : connectedAt;
             if (audioReadyAt > since) since = audioReadyAt;
             double limit = unsolicited ? unsolicitedRelease : releaseAfter;
-            if (limit > 0 && (now - since).TotalSeconds >= limit)
+            // A hand-back that didn't take (the link is wedged, or Windows ignores the disconnect) is retried
+            // twice, then left alone until the AirPods connect afresh - never every few seconds forever.
+            if (connectedAt != handbackFor) { handbackFor = connectedAt; handbackTries = 0; }
+            if (limit > 0 && (now - since).TotalSeconds >= limit && handbackTries < 3 && (now - lastHandback).TotalSeconds > 8)
             {
-                Log("PC silent " + (int)(now - since).TotalSeconds + "s, handing back");
+                handbackTries++; lastHandback = now;
+                Log("PC silent " + (int)(now - since).TotalSeconds + "s, handing back" + (handbackTries > 1 ? " (try " + handbackTries + "/3)" : ""));
+                if (handbackTries == 3) Log("hand-back hasn't taken effect; not retrying until the AirPods reconnect");
                 Act(false, "auto");
             }
         }
@@ -1339,6 +1344,7 @@ partial class App
         }
     }
     bool quitting;
+    DateTime handbackFor = DateTime.MinValue, lastHandback = DateTime.MinValue; int handbackTries;
 
     void Act(bool connect, string why)
     {

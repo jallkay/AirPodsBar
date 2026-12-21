@@ -211,6 +211,19 @@ public static class UsbIpServer
         public Func<bool> RunningFn;
 
         public bool Alive { get { return alive; } }
+
+        // Stall watchdog: when a bulk OUT write to the controller started (DateTime ticks, 0 = none pending).
+        // The controller takes an ACL packet only when it has a free buffer; if it stops freeing them, every
+        // later write (Windows' and ours) queues behind the stuck one and Bluetooth goes dead.
+        public long OutWriteSince;
+        public bool StallLogged;
+        public void OutWriteBegin() { StallLogged = false; Interlocked.Exchange(ref OutWriteSince, DateTime.UtcNow.Ticks); }
+        public void OutWriteEnd(int len)
+        {
+            long t0 = Interlocked.Exchange(ref OutWriteSince, 0);
+            if (StallLogged && t0 != 0)
+                Log(string.Format("[stall] bulk OUT write of {0} bytes completed after {1:0.0} s", len, (DateTime.UtcNow.Ticks - t0) / 1e7));
+        }
         public bool DeviceLost { get { return deviceLost; } }
         public bool Running { get { return alive && Call(RunningFn); } }
 
@@ -520,6 +533,7 @@ public static class UsbIpServer
                 catch { Thread.Sleep(100); }
                 if (!ss.Running) break;
                 if (woke) outQueue.NotifyAll();
+                CheckOutStall(ss, outQueue);
             }
         });
         Thread outWorker = StartThread("usbip-bulk-out-fifo", delegate
@@ -678,6 +692,28 @@ public static class UsbIpServer
     // Bulk OUT: Windows ACL interleaved with our injected AAP ACL
     // ------------------------------------------------------------------------------------------
 
+    const double StallLogSeconds = 3, StallKillSeconds = 15;
+    static void CheckOutStall(Session ss, BulkOutQueue q)
+    {
+        long t0 = Interlocked.Read(ref ss.OutWriteSince);
+        if (t0 == 0) return;
+        double secs = (DateTime.UtcNow.Ticks - t0) / 1e7;
+        if (secs >= StallLogSeconds && !ss.StallLogged)
+        {
+            ss.StallLogged = true;
+            int inFlight = -1;
+            try { lock (ss.MitmLock) inFlight = ss.Mitm.TotalClassicInFlight(); } catch { }
+            ss.Log(string.Format("[stall] controller has not taken a bulk OUT write for {0:0.0} s (Classic ACL in flight by our count: {1})", secs, inFlight));
+        }
+        if (secs >= StallKillSeconds)
+        {
+            ss.Log(string.Format("[stall] no progress for {0:0} s: ending this USB/IP session so the adapter is re-attached", secs));
+            Interlocked.Exchange(ref ss.OutWriteSince, 0);
+            ss.Kill();
+            q.NotifyAll();
+        }
+    }
+
     static void RunBulkOutWorker(Session ss, BulkOutQueue q)
     {
         WinUsbHost usb = ss.Usb;
@@ -710,7 +746,9 @@ public static class UsbIpServer
 
                 int written;
                 UsbPipeError err;
+                ss.OutWriteBegin();
                 bool ok = usb.WritePipe(job.PipeId, job.Data, job.Data.Length, io, out written, out err);
+                ss.OutWriteEnd(job.Data.Length);
                 if (begun && !(ok && written == job.Data.Length))
                 {
                     // Roll back the credit / fragment ledger (a no-op for untracked handles).
@@ -835,7 +873,9 @@ public static class UsbIpServer
     {
         int written;
         UsbPipeError err;
+        ss.OutWriteBegin();
         bool ok = ss.Usb.WritePipe(ss.Usb.Meta.BulkOutEp, acl, acl.Length, io, out written, out err);
+        ss.OutWriteEnd(acl.Length);
         if (ok && written == acl.Length) return true;
         lock (ss.MitmLock)
         {

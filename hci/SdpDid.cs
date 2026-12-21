@@ -8,7 +8,12 @@
 // In an SDP attribute list each attribute is: 09 <id hi> <id lo> <value>. The values we touch are uint16
 // (09 <hi> <lo>), so the rewrite keeps every length and continuation offset the same.
 //   0x0201 VendorID        -> 0x004C
+//   0x0202 ProductID       -> 0x0000
+//   0x0203 Version         -> 0x0000
 //   0x0205 VendorIDSource  -> 0x0001 (Bluetooth SIG)
+// (the values LibrePods documents for Linux, DeviceID = bluetooth:004C:0000:0000, with which the AirPods do
+// two-host routing and the iPhone shows "Moved to"). The AirPods ask only for 0x0201/0x0202/0x0203/0x0205
+// (plus Apple attributes), so the record is recognised by those attributes appearing together.
 using System;
 
 static class SdpDid
@@ -29,6 +34,7 @@ static class SdpDid
             byte id = pdu[i + 2];
             ushort want;
             if (id == 0x01) want = AppleVendor;
+            else if (id == 0x02 || id == 0x03) want = 0x0000;
             else if (id == 0x05) want = 0x0001;
             else continue;
             if (pdu[i + 4] == (byte)(want >> 8) && pdu[i + 5] == (byte)want) continue;
@@ -61,13 +67,17 @@ static class SdpDid
     static bool InsideDidRecord(byte[] p, int i)
     {
         int lo = Math.Max(0, i - 40), hi = Math.Min(p.Length - 4, i + 40);
+        int others = 0;
         for (int j = lo; j <= hi; j++)
         {
             if (p[j] != 0x09 || p[j + 1] != 0x02) continue;
             if (p[j + 2] == 0x00 && p[j + 3] == 0x09) return true;
             if (p[j + 2] == 0x04 && p[j + 3] == 0x28) return true;
+            // another DID uint16 attribute (vendor, product, version, source) next to this one
+            byte a = p[j + 2];
+            if (j != i && p[j + 3] == 0x09 && (a == 0x01 || a == 0x02 || a == 0x03 || a == 0x05)) others++;
         }
-        return false;
+        return others >= 2;
     }
 
     public static string SelfTest()
@@ -99,7 +109,21 @@ static class SdpDid
         int v = Find(r, 0x01), s = Find(r, 0x05);
         if (v < 0 || r[v + 4] != 0x00 || r[v + 5] != 0x4C) return "FAIL: vendor not Apple";
         if (s < 0 || r[s + 4] != 0x00 || r[s + 5] != 0x01) return "FAIL: source not SIG";
-        if (diff != 2) return "FAIL: changed " + diff + " bytes (expected 2)";
+        int pr = Find(r, 0x02), ve = Find(r, 0x03);
+        if (pr < 0 || r[pr + 4] != 0 || r[pr + 5] != 0 || ve < 0 || r[ve + 4] != 0 || r[ve + 5] != 0) return "FAIL: product/version not 0";
+        if (diff != 4) return "FAIL: changed " + diff + " bytes (expected 4)";
+        // the AirPods' own query asks only for vendor, product, version, source (no 0x0200 / 0x0204)
+        byte[] q = {
+            0x35, 0x14,
+            0x09, 0x02, 0x01, 0x09, 0x00, 0x06,
+            0x09, 0x02, 0x02, 0x09, 0x00, 0x01,
+            0x09, 0x02, 0x03, 0x09, 0x0A, 0x00,
+            0x09, 0x02, 0x05, 0x09, 0x00, 0x01 };
+        var qb = new byte[2 + 2 + q.Length + 1];
+        qb[1] = (byte)(q.Length + 2); qb[2] = 0x35; qb[3] = (byte)q.Length; Buffer.BlockCopy(q, 0, qb, 4, q.Length);
+        var qp = new byte[5 + qb.Length]; qp[0] = 0x07; qp[4] = (byte)qb.Length; Buffer.BlockCopy(qb, 0, qp, 5, qb.Length);
+        var qr = Rewrite(qp);
+        if (qr == null || qr[Find(qr, 0x01) + 5] != 0x4C) return "FAIL: AirPods-style DID query not rewritten";
         if (Rewrite(r) != null) return "FAIL: not idempotent";
         // with an L2CAP header in front
         var l2 = new byte[4 + pdu.Length]; l2[0] = (byte)pdu.Length; l2[2] = 0x40; Buffer.BlockCopy(pdu, 0, l2, 4, pdu.Length);

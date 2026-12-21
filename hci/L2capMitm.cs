@@ -686,6 +686,8 @@ public sealed class L2capMitm : IHciMitm
                 return MitmAclRxAction.Consume();
             }
 
+            if (sdpChannels.ContainsKey(cid) && dataLen > 4)
+                Log("[sdp rx] PDU 0x" + acl[pay + 4].ToString("X2") + ", " + l2len + " bytes: " + HexHead(acl, pay + 4, Math.Min(l2len, 28)));
             // ---- SDP hook (RX, AirPods -> Windows): not applied ----
             // sdpChannels.ContainsKey(cid) identifies the AirPods' SDP PDUs to Windows here.
             // SdpRewrite is deliberately applied only in the Windows -> AirPods direction
@@ -1051,8 +1053,14 @@ public sealed class L2capMitm : IHciMitm
                 ushort cid = (ushort)U16(acl, 6);
                 if (cid == SigCid && dataLen - 4 >= l2len)
                     ObserveWindowsSigPdu(acl, 8, l2len);
-                else if (dataLen - 4 == l2len && l2len > 0 && !safeMode && sdpChannels.ContainsValue(cid))
-                    ApplySdpHook(acl, l2len);
+                else if (l2len > 0 && !safeMode && sdpChannels.ContainsValue(cid))
+                {
+                    bool whole = dataLen - 4 == l2len;
+                    Log("[sdp win] PDU 0x" + (acl.Length > 8 ? acl[8].ToString("X2") : "??") + ", " + l2len + " bytes"
+                        + (HasDid(acl, 8, Math.Min(acl.Length, 4 + dataLen)) ? ", Device ID record: " + HexHead(acl, 8, Math.Min(l2len, 48)) : "")
+                        + (whole ? "" : " (split over ACL fragments: not rewritten)"));
+                    if (whole) ApplySdpHook(acl, l2len);
+                }
             }
         }
         else
@@ -1069,6 +1077,22 @@ public sealed class L2capMitm : IHciMitm
     // AirPods' end of an SDP channel. The SDP PDU (bytes 8..) is offered to SdpRewrite; a
     // same-length result is copied over it in place. No length ever changes, and fragmented SDP
     // frames never get here (they are left untouched rather than reassembled).
+    static bool HasDid(byte[] b, int from, int to)
+    {
+        for (int i = from; i + 3 < to; i++)
+        {
+            if (b[i] == 0x19 && b[i + 1] == 0x12 && b[i + 2] == 0x00) return true;                        // UUID16 0x1200
+            if (b[i] == 0x09 && b[i + 1] == 0x02 && b[i + 2] == 0x01 && b[i + 3] == 0x09) return true;     // VendorID attribute
+        }
+        return false;
+    }
+    static string HexHead(byte[] b, int o, int n)
+    {
+        var sb = new StringBuilder();
+        for (int i = o; i < o + n && i < b.Length; i++) sb.Append(b[i].ToString("X2"));
+        return sb.ToString();
+    }
+
     void ApplySdpHook(byte[] acl, int l2len)
     {
         Func<byte[], byte[]> hook = SdpRewrite;
@@ -1201,7 +1225,8 @@ public sealed class L2capMitm : IHciMitm
     {
         if (acl == null || acl.Length < 12 || aclHandle < 0) return;
         int hf = U16(acl, 0);
-        if ((hf & 0x0FFF) != aclHandle || ((hf >> 12) & 3) != 2 || U16(acl, 6) != SigCid) return;
+        int pbf = (hf >> 12) & 3;
+        if ((hf & 0x0FFF) != aclHandle || (pbf != 0 && pbf != 2) || U16(acl, 6) != SigCid) return;   // host start fragments use PB 00
         int o = 8, end = Math.Min(acl.Length, 8 + U16(acl, 4));
         while (o + 4 <= end)
         {
