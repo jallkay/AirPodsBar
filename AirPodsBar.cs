@@ -35,6 +35,10 @@ class PodState
     public DateTime At;
     public string Raw;
     public bool LeftSrc;
+    public bool FromCase;       // the broadcaster is the bud sitting in the open case (not the primary)
+    // The primary bud - the one the AirPods' own in-ear reports (AAP) put first - is the broadcaster,
+    // unless the broadcaster is the bud in the case: then it is the other one.
+    public bool PrimaryLeft { get { return LeftSrc ^ FromCase; } }
     // byte 10 (per LibrePods): what the AirPods' connection to their current source is doing
     public int Conn = -1;
     // call, ringing. (0x09 is not a call: the AirPods report it while a second device - this PC - joins.)
@@ -59,6 +63,7 @@ class PodState
         // describe the other bud first (0x02) and itself second (0x08) - read the other way round, one bud in
         // an ear and one in the case flickers between "left in ear" and "right in ear".
         bool fromCase = (d[5] & 0x40) != 0 && (d[5] & 0x04) == 0;
+        s.FromCase = fromCase;
         bool currEar = (d[5] & (fromCase ? 0x08 : 0x02)) != 0, anotEar = (d[5] & (fromCase ? 0x02 : 0x08)) != 0;
         s.L = Pct(leftIsBroadcaster ? curr : anot);
         s.R = Pct(leftIsBroadcaster ? anot : curr);
@@ -555,9 +560,10 @@ partial class App
         GC.KeepAlive(mutex);
     }
 
+    static readonly object logLock = new object();
     void Log(string m)
     {
-        try
+        lock (logLock) try
         {
             string p = System.IO.Path.Combine(dir, "airpodsbar.log");
             if (System.IO.File.Exists(p) && new System.IO.FileInfo(p).Length > 1000000) System.IO.File.Delete(p);
@@ -904,7 +910,9 @@ partial class App
 
         if (AapFresh && aap.Primary >= 0 && (now - aap.EarAt).TotalMinutes < 30)
         {
-            bool pl = m.LeftSrc;
+            // Map AAP's primary/secondary by the primary bud, not by whichever bud's advert arrived last: with one
+            // bud in the case both broadcast, and following the broadcaster swapped left and right every advert.
+            bool pl = s.PrimaryLeft;
             int al = pl ? aap.Primary : aap.Secondary, ar = pl ? aap.Secondary : aap.Primary;
             m.LEar = al == 0; m.REar = ar == 0; m.BothInCase = al == 2 && ar == 2;
         }

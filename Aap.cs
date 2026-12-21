@@ -44,7 +44,9 @@ sealed class AapLink
         {
             try
             {
-                var p = new NamedPipeClientStream(".", PipeName, PipeDirection.InOut, PipeOptions.None);
+                // Asynchronous (overlapped) handle: on a synchronous one Windows serialises I/O, so every write waited
+                // for the reader's pending read to finish - a take-over sat in the pipe until the next advert came in.
+                var p = new NamedPipeClientStream(".", PipeName, PipeDirection.InOut, PipeOptions.Asynchronous);
                 p.Connect(2000);
                 pipe = p;
                 var r = new StreamReader(p, new UTF8Encoding(false));
