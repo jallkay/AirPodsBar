@@ -139,8 +139,22 @@ The basic app changes nothing in Windows. The proxy backs up the Bluetooth drive
 every exit, and can be removed with one command. See [Install](#install).
 
 ### Which AirPods are supported?
-Tested: AirPods Pro 3. Other AirPods models (AirPods Pro 2, AirPods 4, AirPods Max) use the same
-broadcast and protocol and should work, but are untested; please report your results.
+Tested: AirPods Pro 3. Other AirPods models (AirPods Pro 2, AirPods 4) use the same broadcast and
+protocol and should work, but are untested; please report your results.
+
+**AirPods Max and AirPods Max 2** get their own card: one battery, "On head" / "Off head" / "In Smart
+Case", and the headphones drawn in their colour, including the (PRODUCT)RED edition (silver with a red
+Digital Crown and red cushions). Set `colour=` in settings, or pick it in the installer. Nobody has
+published which bits of the AirPods Max broadcast mean "on your head", so PodPC can learn them: tray ›
+**Teach PodPC about these headphones** takes a minute (on, off, into the Smart Case) and saves what it
+finds.
+
+### Something isn't working. How do I report it?
+Tray › **Report a problem**. Say what happened in a sentence, and PodPC saves a zip to your Desktop with
+its logs, settings, connection timings and a short system summary. Bluetooth addresses, your Windows user
+name and the PC name are replaced before anything is written. Attach it to a
+[GitHub issue](../../issues), or send it to whoever set PodPC up for you. Set `report_dir=` to a shared
+folder (OneDrive, for example) to have a copy land there too.
 
 ## Command line
 
@@ -156,6 +170,10 @@ Settings live in `settings.txt` next to the exe:
 - `hands_free=auto|on|off` and `call_apps`: the AirPods mic.
 - `ignore=Spotify,chrome`: apps that never trigger a take.
 - `tray_battery=0|1`: battery in the tray icon.
+- `colour=red|midnight|starlight|blue|purple|orange|silver|spacegray|skyblue|green|pink`: AirPods Max colour.
+- `form=overear|buds`: force the headphones or the earbuds card if a model isn't recognised.
+- `worn_bit`, `smart_case_bit`: what Teach PodPC learned (leave empty for the defaults).
+- `report_dir`: a folder that also gets a copy of every problem report.
 
 The log is `podpc.log`, also reachable from tray › Open log.
 

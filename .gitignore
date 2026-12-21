@@ -8,3 +8,6 @@ muted.txt
 audiotest.txt
 bench.txt
 hfp-result.txt
+status.txt
+metrics.txt
+teach-*.txt

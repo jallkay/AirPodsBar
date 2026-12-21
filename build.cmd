@@ -8,6 +8,7 @@ set W=%WINDIR%\System32\WinMetadata
  /r:"%F%\System.Windows.Forms.dll" /r:"%F%\System.Drawing.dll" /r:"%F%\System.Security.dll" /r:"%F%\System.Core.dll" ^
  /r:"%W%\Windows.Foundation.winmd" /r:"%W%\Windows.Devices.winmd" /r:"%W%\Windows.Storage.winmd" /r:"%W%\Windows.Media.winmd" ^
  /r:"%F%\System.Runtime.WindowsRuntime.dll" /r:"%F%\System.Runtime.dll" /r:"%F%\System.Runtime.InteropServices.WindowsRuntime.dll" ^
- PodPC.cs AppAap.cs Aap.cs Glass.cs Audio.cs
+ /r:"%F%\System.IO.Compression.dll" /r:"%F%\System.Management.dll" /r:"%F%\System.ServiceProcess.dll" ^
+ PodPC.cs AppAap.cs Aap.cs Glass.cs Audio.cs Diagnostics.cs
 if errorlevel 1 exit /b 1
 "%F%\csc.exe" /nologo /platform:x64 /optimize /out:hfp.exe hfp.cs

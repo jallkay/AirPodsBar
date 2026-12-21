@@ -64,7 +64,7 @@ partial class App
             RefreshTray(); if (popup.IsVisible) RenderPopup();
         }));
         link.Status += s => ui.BeginInvoke(new Action(() => OnLinkStatus()));
-        link.Frame += f => ui.BeginInvoke(new Action(() => { try { aap.Parse(f); } catch (Exception ex) { Log("aap parse: " + ex.Message); } }));
+        link.Frame += f => ui.BeginInvoke(new Action(() => { NoteAapFrame(f); try { aap.Parse(f); } catch (Exception ex) { Log("aap parse: " + ex.Message); } }));
         // The service sees every advert the radio receives (Windows' own scanner may not deliver them while the
         // radio is behind the proxy): use those, and skip the duplicates from Windows while they flow.
         link.Ble += (rssi, addr, d) =>

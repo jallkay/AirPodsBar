@@ -74,7 +74,8 @@ static class SetupInfo
 // ------------------------------------------------------------------ what is on this PC
 class PairedPods
 {
-    public string Mac, Model, Name;
+    public string Mac, Model, Name, Colour;
+    public bool IsMax { get { return Model == "200A" || Model == "201F" || Model == "202D" || Name.IndexOf("Max", StringComparison.OrdinalIgnoreCase) >= 0; } }
     public override string ToString() { return Name; }
 }
 
@@ -415,7 +416,8 @@ static class AdminTasks
 class SetupForm : Form
 {
     readonly Label podsLabel = new Label(), btLabel = new Label(), status = new Label();
-    readonly ComboBox podsBox = new ComboBox();
+    readonly ComboBox podsBox = new ComboBox(), colourBox = new ComboBox();
+    static readonly string[] Colours = { "(PRODUCT)RED", "Midnight", "Starlight", "Blue", "Purple", "Orange", "Silver", "Space Gray", "Sky Blue", "Green", "Pink" };
     readonly LinkLabel pairLink = new LinkLabel();
     readonly CheckBox startup = new CheckBox(), mic = new CheckBox(), proxy = new CheckBox();
     readonly Label proxyNote = new Label();
@@ -447,7 +449,11 @@ class SetupForm : Form
         pairLink.SetBounds(x, y + 2, w, 22); pairLink.Text = "Open Bluetooth settings to pair them, then check again";
         pairLink.LinkClicked += delegate { try { Process.Start("ms-settings:bluetooth"); } catch { } };
         Add(pairLink);
-        var again = new LinkLabel { Text = "Check again", AutoSize = true, Location = new Point(x + 320, y + 4) };
+        // AirPods Max: which colour, so the popup draws them right
+        colourBox.SetBounds(x + 312, y, 150, 26); colourBox.DropDownStyle = ComboBoxStyle.DropDownList;
+        colourBox.Items.AddRange(Colours); colourBox.SelectedIndex = 0; colourBox.Visible = false; Add(colourBox);
+        podsBox.SelectedIndexChanged += delegate { var sel = podsBox.SelectedItem as PairedPods; colourBox.Visible = sel != null && sel.IsMax; };
+        var again = new LinkLabel { Text = "Check again", AutoSize = true, Location = new Point(x + 420, y - 22) };
         again.LinkClicked += delegate { Detect(); };
         Add(again);
         y += 44;
@@ -532,6 +538,7 @@ class SetupForm : Form
     {
         if (busy || pods.Count == 0) return;
         var p = (PairedPods)podsBox.SelectedItem;
+        if (p.IsMax) p.Colour = ((string)colourBox.SelectedItem).ToLowerInvariant().Replace("(product)", "").Replace(" ", "");
         bool wantStartup = startup.Checked, wantMic = mic.Checked, wantProxy = proxy.Checked && proxy.Enabled;
         busy = true; install.Enabled = false; close.Enabled = false;
         foreach (Control c in Controls) if (c is CheckBox || c is ComboBox || c is LinkLabel) c.Enabled = false;
@@ -597,6 +604,7 @@ static class Installer
         Directory.CreateDirectory(SetupInfo.AppDir);
         Run.Extract("PodPC.exe", SetupInfo.AppExe);
         Run.Extract("hfp.exe", Path.Combine(SetupInfo.AppDir, "hfp.exe"));
+        if (p.Colour != null) SetSetting("colour", p.Colour);
         foreach (string doc in new[] { "README.md", "LICENSE", "THIRD-PARTY-NOTICES.md" })
             try { Run.Extract(doc, Path.Combine(SetupInfo.AppDir, doc)); } catch { }
 
@@ -630,6 +638,15 @@ static class Installer
             foreach (string f in Directory.GetFiles(SetupInfo.AppDir)) kb += new FileInfo(f).Length / 1024;
             k.SetValue("EstimatedSize", (int)kb, RegistryValueKind.DWord);
         }
+    }
+
+    // Sets one key in the app's settings.txt, keeping everything else (the app rewrites the file in its own order).
+    static void SetSetting(string key, string value)
+    {
+        string f = Path.Combine(SetupInfo.AppDir, "settings.txt");
+        var lines = File.Exists(f) ? File.ReadAllLines(f).Where(l => !l.StartsWith(key + "=")).ToList() : new List<string>();
+        lines.Add(key + "=" + value);
+        File.WriteAllLines(f, lines);
     }
 
     public static void Launch(PairedPods p)

@@ -34,6 +34,7 @@ class PodState
     public ulong Addr;
     public DateTime At;
     public string Raw;
+    public byte[] Bytes;        // the whole advert, for the diagnostics log and "Teach PodPC"
     public bool LeftSrc;
     public bool FromCase;       // the broadcaster is the bud sitting in the open case (not the primary)
     // The primary bud - the one the AirPods' own in-ear reports (AAP) put first - is the broadcaster,
@@ -53,7 +54,7 @@ class PodState
     public static PodState Parse(byte[] d, int model, int rssi, ulong addr)
     {
         if (d.Length < 11 || d[0] != 0x07 || (d[3] | d[4] << 8) != model) return null;
-        var s = new PodState { Rssi = rssi, Addr = addr, At = DateTime.Now, Raw = BitConverter.ToString(d, 5, Math.Min(6, d.Length - 5)) };
+        var s = new PodState { Rssi = rssi, Addr = addr, At = DateTime.Now, Raw = BitConverter.ToString(d, 5, Math.Min(6, d.Length - 5)), Bytes = (byte[])d.Clone() };
         if (d.Length > 10) s.Conn = d[10];
         bool leftIsBroadcaster = (d[5] & 0x20) != 0;
         s.LeftSrc = leftIsBroadcaster;
@@ -153,6 +154,14 @@ static class Native
     {
         var b = Prop(inst, new Guid("83DA6326-97A6-4088-9453-A1923F573B29"), 15);
         return b != null && b[0] != 0;
+    }
+    // the name Windows shows, e.g. "Hollie's AirPods Max" (DEVPKEY_Device_FriendlyName)
+    public static string FriendlyName(uint inst)
+    {
+        var b = Prop(inst, new Guid("A45C254E-DF1C-4EFD-8020-67D146A850E0"), 14);
+        if (b == null) return null;
+        string s = System.Text.Encoding.Unicode.GetString(b);
+        int z = s.IndexOf('\0'); return z >= 0 ? s.Substring(0, z) : s;
     }
 
     // --- KS property on the A2DP filter (connect / disconnect)
@@ -426,7 +435,16 @@ partial class App
     static readonly Dictionary<int, string> Models = new Dictionary<int, string> {
         {0x2027,"AirPods Pro 3"},{0x2024,"AirPods Pro 2"},{0x2014,"AirPods Pro 2"},{0x200E,"AirPods Pro"},
         {0x2019,"AirPods 4"},{0x201B,"AirPods 4"},{0x2013,"AirPods 3"},{0x200F,"AirPods 2"},{0x2002,"AirPods"},
-        {0x200A,"AirPods Max"},{0x201F,"AirPods Max"} };
+        {0x200A,"AirPods Max"},{0x201F,"AirPods Max"},{0x202D,"AirPods Max 2"} };
+    // Over-ear: one battery, "on head" instead of in ear, a Smart Case instead of a charging case.
+    // 0x202D (AirPods Max 2) is from community lists, not yet seen on real hardware: the model is also
+    // recognised by its name, by the model number the AirPods report (AAP), or with form=overear in settings.
+    static readonly HashSet<int> OverEarModels = new HashSet<int> { 0x200A, 0x201F, 0x202D };
+    static readonly HashSet<string> OverEarModelNumbers = new HashSet<string> { "A2096", "A3184", "A3454" };
+    internal static bool OverEar;
+    string colour = "", form = "";
+    // learned from "Teach PodPC" (byte index : bit mask), e.g. "5:02"; empty = the usual AirPods bits
+    string wornBit = "", smartCaseBit = "";
 
     [DllImport("kernel32.dll")] static extern bool AttachConsole(int pid);
     static void Cli(string verb)
@@ -497,6 +515,24 @@ partial class App
         }
         int pv = Array.IndexOf(args, "--preview-popup");   // debug: render the popup in sample states to PNGs
         if (pv >= 0) { Popup.Previews(args[pv + 1]); return; }
+        if (Array.IndexOf(args, "--teach-test") >= 0)   // debug: Teach PodPC's analysis on made-up adverts
+        {
+            var t = new TeachSession(); var rnd = new Random(1);
+            Func<byte, byte, byte[]> adv = (st, lid) => { var d = new byte[27]; d[0] = 7; d[1] = 0x19; d[3] = 0x2D; d[4] = 0x20; d[5] = st; d[6] = 0xF8; d[8] = (byte)(lid | rnd.Next(8)); for (int k = 11; k < 27; k++) d[k] = (byte)rnd.Next(256); return d; };
+            // worn = byte 5 bit 0x02; Smart Case = byte 8 bit 0x10; noise in the lid counter and the encrypted tail
+            t.Step = 0; for (int i = 0; i < 6; i++) t.Add(new PodState { Bytes = adv(0x22, 0x00) });
+            t.Step = 1; for (int i = 0; i < 6; i++) t.Add(new PodState { Bytes = adv(0x20, 0x00) });
+            t.Step = 2; for (int i = 0; i < 4; i++) t.Add(new PodState { Bytes = adv(0x20, 0x10) });
+            System.IO.File.WriteAllText(args[Array.IndexOf(args, "--teach-test") + 1], t.Analyse(true) + "\r\nworn=" + t.Worn + " case=" + t.SmartCase + "\r\n");
+            return;
+        }
+        int rt = Array.IndexOf(args, "--report-test");  // debug: build a report from this folder's logs into the given folder
+        if (rt >= 0)
+        {
+            var a1 = new App(); a1.LoadSettings();
+            System.IO.File.WriteAllText(args[rt + 2], a1.CreateReport("test report", args[rt + 1]));
+            return;
+        }
         int ri = Array.IndexOf(args, "--replay");      // debug: run recorded adverts through the event logic
         if (ri >= 0)
         {
@@ -507,14 +543,17 @@ partial class App
                 var fp = args[fi + 1].Split(','); a0.fpL = int.Parse(fp[0]); a0.fpR = int.Parse(fp[1]); a0.fpAt = DateTime.Today;
                 if (fp.Length > 2) { a0.fpC = int.Parse(fp[2]); a0.fpCAt = DateTime.Today; }
             }
+            int rm = Array.IndexOf(args, "--model");          // e.g. --model 202D replays as AirPods Max 2
+            a0.model = rm >= 0 ? Convert.ToInt32(args[rm + 1], 16) : 0x2027;
+            OverEar = OverEarModels.Contains(a0.model);
             foreach (var line in System.IO.File.ReadAllLines(args[ri + 1]))
             {
                 var p = line.Split(' ');
                 if (p.Length < 6 || p[2] != "rssi" || p[4] != "raw") continue;
                 var raw = p[5].Split('-');
-                var d = new byte[27]; d[0] = 0x07; d[1] = 0x19; d[3] = 0x27; d[4] = 0x20;
+                var d = new byte[27]; d[0] = 0x07; d[1] = 0x19; d[3] = (byte)(a0.model & 0xFF); d[4] = (byte)(a0.model >> 8);
                 for (int k = 0; k < Math.Min(6, raw.Length); k++) d[5 + k] = Convert.ToByte(raw[k], 16);
-                var st = PodState.Parse(d, 0x2027, int.Parse(p[3]), Convert.ToUInt64(p[1], 16));
+                var st = PodState.Parse(d, a0.model, int.Parse(p[3]), Convert.ToUInt64(p[1], 16));
                 st.At = DateTime.Today + TimeSpan.Parse(p[0]);
                 a0.OnAdvert(st);
             }
@@ -590,6 +629,11 @@ partial class App
                 else if (k == "ear_pause_mode" && (v == "one" || v == "both")) earPauseMode = v;
                 else if (k == "tray_battery") trayBattery = v == "1";
                 else if (k == "handoff_name" && v.Length > 0) handoffName = v;
+                else if (k == "colour" || k == "color") colour = v;
+                else if (k == "form") form = v.ToLowerInvariant();
+                else if (k == "worn_bit") wornBit = v;
+                else if (k == "smart_case_bit") smartCaseBit = v;
+                else if (k == "report_dir") reportDir = v;
                 else if (k == "keys")
                 {
                     try
@@ -620,7 +664,10 @@ partial class App
                 "mac=" + mac + "\r\nmodel=" + model.ToString("X4") + "\r\nauto=" + (auto ? "1" : "0") + "\r\nrelease_after=" + releaseAfter.ToString(System.Globalization.CultureInfo.InvariantCulture) +
                 "\r\nmin_rssi=" + minRssi + "\r\near_pause=" + (earPause ? "1" : "0") + "\r\near_pause_mode=" + earPauseMode + "\r\ntray_battery=" + (trayBattery ? "1" : "0") + "\r\nhands_free=" + hfMode +
                 "\r\ncall_apps=" + string.Join(",", MicUse.CallApps) +
-                "\r\nfingerprint=" + fpL + "," + fpR + "," + fpAt.ToString("yyyyMMddHHmmss") + "," + fpC + "\r\nhandoff_name=" + handoffName + KeysLine() + "\r\n# ignore=Spotify,chrome\r\n");
+                "\r\nfingerprint=" + fpL + "," + fpR + "," + fpAt.ToString("yyyyMMddHHmmss") + "," + fpC + "\r\nhandoff_name=" + handoffName + KeysLine() +
+                "\r\ncolour=" + colour + "\r\nform=" + form + "\r\nworn_bit=" + wornBit + "\r\nsmart_case_bit=" + smartCaseBit + "\r\nreport_dir=" + reportDir +
+                "\r\n# colour: red (PRODUCT RED), midnight, starlight, blue, purple, orange, silver, spacegray, skyblue, green, pink. form=overear for headphones" +
+                "\r\n# ignore=Spotify,chrome\r\n");
         }
         catch { }
     }
@@ -639,6 +686,11 @@ partial class App
         if (model == 0) model = 0x2027;
         devNode = Native.FindDevNode(mac);
         string m; devName = Models.TryGetValue(model, out m) ? m : "AirPods";
+        string pnpName = devNode != 0 ? (Native.FriendlyName(devNode) ?? "") : "";
+        OverEar = form == "overear" || (form != "buds" && (OverEarModels.Contains(model) || pnpName.IndexOf("Max", StringComparison.OrdinalIgnoreCase) >= 0));
+        if (!Models.ContainsKey(model))
+            Log("UNKNOWN MODEL " + model.ToString("X4") + " (\"" + pnpName + "\"): please send a diagnostics report so it can be added");
+        if (OverEar && devName == "AirPods") devName = "AirPods Max";
         wasConnected = devNode != 0 && Native.IsConnected(devNode);
         Log("start " + devName + " " + mac + " devnode=" + devNode + " connected=" + wasConnected);
         container = devNode != 0 ? Native.ContainerId(devNode) : Guid.Empty;
@@ -649,11 +701,13 @@ partial class App
         System.Threading.ThreadPool.QueueUserWorkItem(_ => { MediaCtl.AnythingPlaying(); OnEndpoint(null, 1); });
 
         popup = new Popup();
+        if (OverEar) popup.SetOverEar(true, colour, model != 0x200A && model != 0x201F);   // the first AirPods Max have no Adaptive mode
         popup.ModeClicked += md => SetListeningMode(md);
         popup.PrimaryClicked += () => Toggle(true);
         popup.AutoClicked += () => { auto = !auto; SaveSettings(); Log("auto-switch " + (auto ? "on" : "off")); RenderPopup(); RefreshTray(); };
         var h = new WindowInteropHelper(popup).EnsureHandle();
         try { StartAap(); } catch (Exception ex) { Log("AAP start: " + ex.Message); }
+        try { InitDiagnostics(); } catch (Exception ex) { Log("diagnostics start: " + ex.Message); }
         // Ctrl+Alt+A : take / give back
         if (Native.RegisterHotKey(h, 1, 0x0002 | 0x0001 | 0x4000, 0x41))
             HwndSource.FromHwnd(h).AddHook((IntPtr hw, int msg, IntPtr wp, IntPtr lp, ref bool handled) =>
@@ -756,6 +810,7 @@ partial class App
     {
         bool ear = left ? s.LEar : s.REar, chg = left ? s.LChg : s.RChg;
         int batt = left ? s.L : s.R, other = left ? s.R : s.L;
+        if (OverEar) return ear ? 1 : s.BothInCase ? 2 : 0;     // charging doesn't put headphones anywhere
         if (ear) return 1;
         if (s.BothInCase || chg || (batt < 0 && other >= 0)) return 2;
         return 0;
@@ -763,6 +818,12 @@ partial class App
 
     static string Change(string side, int from, int to)
     {
+        if (OverEar)
+        {
+            if (to == 1) return "On your head";
+            if (to == 2) return "In Smart Case";
+            return from == 2 ? "Out of Smart Case" : "Off your head";
+        }
         bool both = side == "Both";
         if (to == 1) return both ? "Both in ear" : side + " in ear";
         string who = both ? "Both" : side;
@@ -786,7 +847,9 @@ partial class App
             if (s.Case >= 0 && fpC >= 0 && (now - fpCAt).TotalMinutes < 45 && !s.CaseChg && Math.Abs(s.Case - fpC) > 10) return false;
             return matched > 0 && s.Rssi >= (age < 45 ? -72 : -62);
         }
-        // nothing learned yet: learn from a case opened right next to the PC
+        // nothing learned yet: learn from a case opened right next to the PC. AirPods Max have no case:
+        // learn from headphones that are awake and right next to the PC instead.
+        if (OverEar) return Math.Max(s.L, s.R) >= 0 && s.Rssi >= -58;
         return s.Case >= 0 && s.Rssi >= -58;
     }
 
@@ -814,7 +877,7 @@ partial class App
         bool stale = mine == null || (now - mine.At).TotalSeconds > 20;
         string why = null;
         if (now < anchorUntil && s.Rssi >= -62 && (stale || s.Rssi >= mine.Rssi + 6)) why = "strongest pair after connecting";
-        else if (stale && s.Case >= 0 && s.Rssi >= -55) why = "case opened next to the PC";
+        else if (stale && (OverEar ? s.L >= 0 : s.Case >= 0) && s.Rssi >= -55) why = OverEar ? "headphones right next to the PC" : "case opened next to the PC";
         else if (!stale && s.L >= 0 && s.R >= 0 && s.Rssi >= mine.Rssi + 10 && s.Rssi >= -50) why = "much closer complete report";
         if (why == null) return false;
         Log("re-learned your AirPods: " + why + " (L" + s.L + " R" + s.R + ", rssi " + s.Rssi + ")");
@@ -865,7 +928,7 @@ partial class App
     string LowBattery(PodState m)
     {
         string res = null;
-        for (int side = 0; side < 2; side++)
+        for (int side = 0; side < (OverEar ? 1 : 2); side++)
         {
             int pct = side == 0 ? m.L : m.R; bool chg = side == 0 ? m.LChg : m.RChg, ear = side == 0 ? m.LEar : m.REar;
             if (pct < 0) continue;
@@ -874,7 +937,7 @@ partial class App
             if (ear && level < lowWarned[side])
             {
                 lowWarned[side] = level;
-                if (res == null) res = (side == 0 ? "Left" : "Right") + " AirPod battery low · " + pct + "%";
+                if (res == null) res = OverEar ? devName + " battery low · " + pct + "%" : (side == 0 ? "Left" : "Right") + " AirPod battery low · " + pct + "%";
                 else res = "AirPods battery low · L " + m.L + "% R " + m.R + "%";
             }
         }
@@ -886,6 +949,7 @@ partial class App
     void OnAdvert(PodState s)
     {
         if (!replay) Diag(s);
+        if (OverEar) NormaliseOverEar(s);
         var now = s.At;
         DateTime seenAt;
         bool tracked = myAddrs.TryGetValue(s.Addr, out seenAt) && (now - seenAt).TotalMinutes < 20;
@@ -894,6 +958,7 @@ partial class App
         if (!IsMine(s, now) && !Reanchor(s, now)) return;
         if (Conflicts(s, now)) return;
         Learn(s, now);
+        if (teach != null) teach.Add(s);
 
         // When the buds are apart (one in the case, one out) each broadcasts, and each one's view of
         // the *other* bud is stale. Trust every bud about itself.
@@ -914,7 +979,8 @@ partial class App
             // bud in the case both broadcast, and following the broadcaster swapped left and right every advert.
             bool pl = s.PrimaryLeft;
             int al = pl ? aap.Primary : aap.Secondary, ar = pl ? aap.Secondary : aap.Primary;
-            m.LEar = al == 0; m.REar = ar == 0; m.BothInCase = al == 2 && ar == 2;
+            if (OverEar) { m.LEar = m.REar = aap.Primary == 0 || aap.Secondary == 0; m.BothInCase = aap.Primary == 2; }
+            else { m.LEar = al == 0; m.REar = ar == 0; m.BothInCase = al == 2 && ar == 2; }
         }
         var prev = mine;
         bool fresh = prev != null && (now - prev.At).TotalSeconds < 8;
@@ -926,8 +992,9 @@ partial class App
         bool caseOpenNow = l == 2 && r == 2 && m.LidOpen && m.Rssi >= -66 && (now - started).TotalSeconds > 5;
         if (!fresh)
         {
-            // adverts (re)start when the case opens
+            // adverts (re)start when the case opens; AirPods Max start when they leave the Smart Case or wake up
             if (caseOpenNow) msg = "Case open";
+            else if (OverEar && (now - started).TotalSeconds > 5 && m.Rssi >= -66 && l != 2) msg = l == 1 ? "On your head" : "Ready";
         }
         else if (caseOpenNow && !prev.LidOpen && Loc(prev, true) == 2 && Loc(prev, false) == 2
                  && (now - lidHoldSince).TotalSeconds > 10) msg = "Case open";
@@ -948,13 +1015,14 @@ partial class App
         if (wasHeld && !lidHold && msg == null && !replay && popup.IsVisible) popup.HideIn(m.LidOpen ? 4.5 : 1.2);
 
         // Low battery, like the iPhone's banner: at 20% and 10%, while the bud is in use
-        string low = LowBattery(m);
+        string low = msg == null ? LowBattery(m) : null;      // only use up the warning when it can be shown
         if (msg == null && low != null) msg = low;
 
         if (msg != null && (m.Rssi >= -66 || wasConnected))
         {
             eventMsg = msg; eventUntil = now.AddSeconds(lidHold ? 2 : msg == low ? 6 : 4.5);
             Log("event: " + msg + " (rssi " + m.Rssi + ", " + s.Raw + ")");
+            mEvents++;
             if (replay) { replayOut.AppendLine(now.ToString("HH:mm:ss.fff") + "  " + msg); return; }
             RenderPopup(); popup.ShowNear(false, lidHold ? 90 : msg == low ? 6 : 4.5);
         }
@@ -1198,7 +1266,8 @@ partial class App
             System.IO.File.AppendAllText(p, DateTime.Now.ToString("HH:mm:ss.fff") + " " + s.Addr.ToString("X12") + " rssi " + s.Rssi
                 + " raw " + s.Raw + "  L" + s.L + (s.LEar ? " ear" : "") + (s.LChg ? " chg" : "") + " R" + s.R + (s.REar ? " ear" : "") + (s.RChg ? " chg" : "")
                 + " case" + s.Case + (s.BothInCase ? " both-in-case" : "") + (s.LidOpen ? " lid-open" : " lid-closed")
-                + " loc " + Loc(s, true) + "/" + Loc(s, false) + " conn " + (s.Conn < 0 ? "?" : s.Conn.ToString("X2")) + (mine != null && mine.Addr == s.Addr ? " *mine" : "") + Environment.NewLine);
+                + " loc " + Loc(s, true) + "/" + Loc(s, false) + " conn " + (s.Conn < 0 ? "?" : s.Conn.ToString("X2")) + (mine != null && mine.Addr == s.Addr ? " *mine" : "")
+                + ((OverEar || !Models.ContainsKey(model)) && s.Bytes != null ? " full " + BitConverter.ToString(s.Bytes, 0, Math.Min(s.Bytes.Length, 16)) : "") + Environment.NewLine);
         }
         catch { }
     }
@@ -1443,6 +1512,7 @@ partial class App
     void SetConnPhase(int p)
     {
         if (popup == null) return;
+        MetricPhase(p);
         popup.SetPhase(p);
         phaseSince = DateTime.Now;
         if (phaseTimer != null) phaseTimer.Stop();
@@ -1480,10 +1550,10 @@ partial class App
         if (TwoHost && linkedHere) { text = "On " + HostName(OtherHost()) + " \u00B7 ready here too"; dot = Color.FromRgb(0, 122, 255); return; }
         if (handoffPaused != null) { text = "Paused \u00B7 AirPods left this PC"; dot = Color.FromRgb(255, 159, 10); return; }
         if (!fresh) { text = "Not nearby"; dot = Color.FromRgb(142, 142, 147); return; }
-        if (mine.BothInCase) { text = mine.LidOpen ? "In case \u00B7 lid open" : "In case"; dot = Color.FromRgb(142, 142, 147); return; }
+        if (mine.BothInCase) { text = OverEar ? "In Smart Case" : mine.LidOpen ? "In case \u00B7 lid open" : "In case"; dot = Color.FromRgb(142, 142, 147); return; }
         if (mine.OnCall) { text = "On a call on your iPhone"; dot = Color.FromRgb(52, 199, 89); return; }
         if (mine.AnyInEar) { text = mine.Music ? "Playing on your iPhone" : "On your iPhone"; dot = Color.FromRgb(0, 122, 255); return; }
-        text = "Nearby, not in ear"; dot = Color.FromRgb(142, 142, 147);
+        text = OverEar ? "Nearby, not being worn" : "Nearby, not in ear"; dot = Color.FromRgb(142, 142, 147);
     }
 
     void RenderPopup()
@@ -1559,6 +1629,9 @@ partial class App
         trayItem.Click += (s, e) => { trayBattery = !trayBattery; SaveSettings(); traySig = null; RefreshTray(); };
         menu.Opening += (s, e) => trayItem.Checked = trayBattery;
         menu.Items.Add(trayItem);
+        if (OverEar || !Models.ContainsKey(model))
+            menu.Items.Add("Teach PodPC about these " + (OverEar ? "headphones" : "AirPods") + "\u2026", null, (s, e) => ShowTeach());
+        menu.Items.Add("Report a problem\u2026", null, (s, e) => ShowReport());
         menu.Items.Add("Open log", null, (s, e) => System.Diagnostics.Process.Start(System.IO.Path.Combine(dir, "podpc.log")));
         menu.Items.Add(new WF.ToolStripSeparator());
         menu.Items.Add("Quit", null, (s, e) => { quitting = true; tray.Visible = false; try { watcher.Stop(); } catch { } Application.Current.Shutdown(); });
@@ -1578,7 +1651,8 @@ partial class App
         string text; Color dot; Status(out text, out dot);
         string batt = "";
         if (mine != null && (DateTime.Now - mine.At).TotalSeconds < 120)
-            batt = "\nL " + (mine.L >= 0 ? mine.L + "%" : "-") + "  R " + (mine.R >= 0 ? mine.R + "%" : "-") + "  Case " + (lastCase >= 0 ? lastCase + "%" : "-");
+            batt = OverEar ? "\nBattery " + (Math.Max(mine.L, mine.R) >= 0 ? Math.Max(mine.L, mine.R) + "%" : "-")
+                : "\nL " + (mine.L >= 0 ? mine.L + "%" : "-") + "  R " + (mine.R >= 0 ? mine.R + "%" : "-") + "  Case " + (lastCase >= 0 ? lastCase + "%" : "-");
         string tip = devName + "\n" + text + batt;
         int lowest = -1;
         if (mine != null && (DateTime.Now - mine.At).TotalSeconds < 120)

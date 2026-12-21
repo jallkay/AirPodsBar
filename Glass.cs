@@ -46,10 +46,14 @@ class Tile
     public bool Focused { get { return (DateTime.Now - movedAt).TotalSeconds < 4; } }
     static readonly Color Green = Color.FromRgb(52, 199, 89), Red = Color.FromRgb(255, 69, 58), Blue = Color.FromRgb(10, 132, 255);
 
-    public Tile(string name, UIElement glyph, bool isCase)
+    // over-ear headphones (AirPods Max): "On head" / "Off head" / "In Smart Case" instead of ear and case words
+    readonly bool overEar;
+
+    public Tile(string name, UIElement glyph, bool isCase, bool overEar = false, double scale = 1)
     {
-        this.name = name; this.glyph = glyph; this.isCase = isCase;
+        this.name = name; this.glyph = glyph; this.isCase = isCase; this.overEar = overEar;
         var g = new Grid { Width = 66, Height = 66 };
+        if (scale != 1) g.LayoutTransform = new ScaleTransform(scale, scale);
         halo.RenderTransform = haloScale;
         g.Children.Add(focusDisc); g.Children.Add(halo);
         g.Children.Add(track); g.Children.Add(glow); g.Children.Add(ring);
@@ -71,9 +75,20 @@ class Tile
         Root.Children.Add(label);
     }
 
-    static string Where(int l) { return l == 1 ? "In ear" : l == 0 ? "Out" : l == 2 ? "In case" : ""; }
-    static string Move(int from, int to)
+    string Where(int l)
     {
+        if (overEar) return l == 1 ? "On head" : l == 0 ? "Off head" : l == 2 ? "In Smart Case" : "";
+        return l == 1 ? "In ear" : l == 0 ? "Out" : l == 2 ? "In case" : "";
+    }
+    string Move(int from, int to)
+    {
+        if (overEar)
+        {
+            if (to == 1) return "On head";
+            if (to == 2) return "In Smart Case";
+            if (to == 0) return from == 2 ? "Out of Smart Case" : "Off head";
+            return "";
+        }
         if (to == 1) return "In ear";
         if (to == 2) return "In case";
         if (to == 0) return from == 2 ? "Out of case" : from == 1 ? "Out of ear" : "Out";
@@ -114,7 +129,7 @@ class Tile
 
         // label: "Left · In ear" / "Left · Out of case" (just moved, in blue) / "Case · Open"
         string state = isCase ? detail : (focus && moveText != null ? moveText : Where(loc));
-        label.Text = string.IsNullOrEmpty(state) ? name : name + " \u00B7 " + state;
+        label.Text = string.IsNullOrEmpty(state) ? name : string.IsNullOrEmpty(name) ? state : name + " \u00B7 " + state;
         label.Foreground = focus ? new SolidColorBrush(light ? Color.FromRgb(0, 113, 227) : Color.FromRgb(64, 156, 255)) : fg2;
         label.FontWeight = focus ? FontWeights.SemiBold : FontWeights.Normal;
 
@@ -186,6 +201,9 @@ class Popup : Window
     readonly TextBlock chipText = new TextBlock { FontSize = 11.5, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center };
     readonly TextBlock btnText = new TextBlock { FontSize = 14, FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
     readonly Tile left, right, caseT;
+    // AirPods Max: one large tile in place of left / right / case
+    Tile maxT; Grid batteryRow; bool overEar, noAdaptive;
+    public string PreviewTitle = "AirPods Pro";
 
     WriteableBitmap wb; int wbW, wbH;
     byte[] lastRaw; int lastRawW, lastRawH; long lastHash; bool lastLight;
@@ -245,6 +263,7 @@ class Popup : Window
         Grid.SetColumn(left.Root, 0); Grid.SetColumn(right.Root, 1); Grid.SetColumn(caseT.Root, 2);
         row.Children.Add(left.Root); row.Children.Add(right.Root); row.Children.Add(caseT.Root);
         stack.Children.Add(row);
+        batteryRow = row;
         // noise control, like Control Centre's segmented picker
         var mg = new Grid();
         string[] labels = { "Off", "Noise Cancel", "Transparency", "Adaptive" };
@@ -368,7 +387,7 @@ class Popup : Window
     public void SavePreview(string path, PodState s, string statusText, ImageSource backdrop)
     {
         previewing = true;
-        Render("AirPods Pro", statusText, Green, s, s != null ? s.Case : -1, false, true, "Ctrl + Alt + A to switch");
+        Render(PreviewTitle, statusText, Green, s, s != null ? s.Case : -1, false, true, "Ctrl + Alt + A to switch");
         double W = GW + 2 * M;
         outer.Measure(new Size(W, double.PositiveInfinity));
         double H = outer.DesiredSize.Height;
@@ -390,6 +409,21 @@ class Popup : Window
         using (var f = System.IO.File.Create(path)) enc.Save(f);
     }
     public void SetLightForPreview(bool l) { light = l; ApplyTheme(); }
+
+    // Switches the card to over-ear headphones: one big tile with the headphones drawn in their colour.
+    public void SetOverEar(bool on, string colour, bool adaptive)
+    {
+        overEar = on; noAdaptive = on && !adaptive;
+        if (on && maxT == null)
+        {
+            maxT = new Tile("", MaxGlyph(colour), false, true, 1.55);
+            Grid.SetColumnSpan(maxT.Root, 3);
+            batteryRow.Children.Add(maxT.Root);
+        }
+        left.Root.Visibility = right.Root.Visibility = caseT.Root.Visibility = on ? Visibility.Collapsed : Visibility.Visible;
+        if (maxT != null) maxT.Root.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+        UpdateValues(); UpdateModes();
+    }
 
     public static void Previews(string dir)
     {
@@ -420,6 +454,17 @@ class Popup : Window
             q.SavePreview(System.IO.Path.Combine(dir, "4-left-only-settled" + sfx + ".png"), s4, "Left in ear \u00B7 Right in case", wb);
             var r = new Popup(); r.SetLightForPreview(lt);
             r.SavePreview(System.IO.Path.Combine(dir, "5-both-in-ear" + sfx + ".png"), st(78, true, 77, true, 50, false, false), "Connected to this PC", wb);
+            // AirPods Max 2 (PRODUCT)RED: awake out of the Smart Case, then on the head, then charging
+            foreach (string col in new[] { "red", "midnight" })
+            {
+                App.OverEar = true;
+                var mx = new Popup(); mx.SetLightForPreview(lt); mx.SetOverEar(true, col, true); mx.PreviewTitle = "AirPods Max";
+                Func<int, bool, bool, bool, PodState> ms = (b, head, sc, chg) => new PodState { L = b, R = b, LEar = head, REar = head, BothInCase = sc, LChg = chg, RChg = chg, Case = -1, At = DateTime.Now };
+                mx.SavePreview(System.IO.Path.Combine(dir, "6-max-" + col + "-off-head" + sfx + ".png"), ms(90, false, false, false), "Nearby, not being worn", wb);
+                mx.SavePreview(System.IO.Path.Combine(dir, "7-max-" + col + "-on-head" + sfx + ".png"), ms(90, true, false, false), "Connected to this PC", wb);
+                mx.SavePreview(System.IO.Path.Combine(dir, "8-max-" + col + "-charging" + sfx + ".png"), ms(15, false, false, true), "Charging", wb);
+                App.OverEar = false;
+            }
         }
     }
 
@@ -509,12 +554,22 @@ class Popup : Window
         int lv = s != null && s.L >= 0 ? s.L : lastL, rv = s != null && s.R >= 0 ? s.R : lastR;
         int ll = s == null ? -1 : App.Loc(s, true), rl = s == null ? -1 : App.Loc(s, false);
         bool anim = IsVisible && !previewing;
+        bool lf = false, rf = false;
+        if (overEar)
+        {
+            int bv = Math.Max(lv, rv);
+            maxT.Set(bv, s != null && (s.LChg || s.RChg), ll, null, s == null || (s.L < 0 && s.R < 0), light, fg, fg2, tr, anim);
+            lf = maxT.Focused;      // keeps the card refreshing until the "On head" highlight fades
+        }
+        else
+        {
         left.Set(lv, s != null && s.LChg, ll, null, s == null || s.L < 0, light, fg, fg2, tr, anim);
         right.Set(rv, s != null && s.RChg, rl, null, s == null || s.R < 0, light, fg, fg2, tr, anim);
         caseT.Set(caseVal, s != null && s.CaseChg, -2, s != null && s.LidOpen && (ll == 2 || rl == 2 || s.BothInCase) ? "Open" : null,
             s == null || (s.Case < 0 && caseVal >= 0), light, fg, fg2, tr, anim);
-        bool lf = left.Focused, rf = right.Focused;
+        lf = left.Focused; rf = right.Focused;
         left.SetDimmed((rf && !lf), anim); right.SetDimmed((lf && !rf), anim); caseT.SetDimmed(lf || rf, anim);
+        }
         if ((lf || rf) && focusTimer == null)
         {
             focusTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4.1) };
@@ -573,6 +628,8 @@ class Popup : Window
     {
         modesBg.Visibility = modesOn ? Visibility.Visible : Visibility.Collapsed;
         modesBg.Background = new SolidColorBrush(light ? Color.FromArgb(0x16, 0, 0, 0) : Color.FromArgb(0x1C, 255, 255, 255));
+        modeBtn[3].Visibility = noAdaptive ? Visibility.Collapsed : Visibility.Visible;
+        ((Grid)modeBtn[0].Parent).ColumnDefinitions[3].Width = noAdaptive ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
         for (int i = 0; i < 4; i++)
         {
             bool on = modeShown == i + 1;
@@ -837,6 +894,53 @@ class Popup : Window
         var stem = new Rectangle { Width = 5.5, Height = 16, RadiusX = 2.75, RadiusY = 2.75, Fill = body, Stroke = edge, StrokeThickness = 0.6 }; Canvas.SetLeft(stem, left ? 12 : 4.5); Canvas.SetTop(stem, 12);
         c.Children.Add(shadow); c.Children.Add(tip); c.Children.Add(head); c.Children.Add(stem); c.Children.Add(mesh);
         return c;
+    }
+
+    // AirPods Max, front view: mesh canopy over a steel band, two ear cups with cushions, Digital Crown on the right.
+    // (PRODUCT)RED edition: silver cups, red Digital Crown and red cushion linings.
+    public static UIElement MaxGlyph(string colour)
+    {
+        Color cup, cushion, canopy, crown;
+        switch ((colour ?? "").ToLowerInvariant().Replace(" ", "").Replace("(", "").Replace(")", "").Replace("product", ""))
+        {
+            case "red":       cup = Color.FromRgb(226, 227, 229); cushion = Color.FromRgb(200, 16, 46);  canopy = Color.FromRgb(214, 214, 218); crown = Color.FromRgb(210, 18, 46); break;
+            case "midnight":  cup = Color.FromRgb(58, 62, 72);    cushion = Color.FromRgb(44, 47, 56);   canopy = Color.FromRgb(70, 74, 84);    crown = Color.FromRgb(58, 62, 72); break;
+            case "starlight": cup = Color.FromRgb(236, 228, 214); cushion = Color.FromRgb(228, 220, 204); canopy = Color.FromRgb(230, 224, 212); crown = Color.FromRgb(236, 228, 214); break;
+            case "blue":      cup = Color.FromRgb(146, 170, 204); cushion = Color.FromRgb(160, 182, 212); canopy = Color.FromRgb(170, 188, 212); crown = Color.FromRgb(146, 170, 204); break;
+            case "purple":    cup = Color.FromRgb(186, 170, 216); cushion = Color.FromRgb(198, 186, 224); canopy = Color.FromRgb(204, 194, 226); crown = Color.FromRgb(186, 170, 216); break;
+            case "orange":    cup = Color.FromRgb(236, 166, 120); cushion = Color.FromRgb(240, 186, 150); canopy = Color.FromRgb(238, 196, 168); crown = Color.FromRgb(236, 166, 120); break;
+            case "spacegray": case "spacegrey": cup = Color.FromRgb(92, 94, 99); cushion = Color.FromRgb(60, 62, 66); canopy = Color.FromRgb(72, 74, 78); crown = Color.FromRgb(92, 94, 99); break;
+            case "skyblue":   cup = Color.FromRgb(196, 218, 232); cushion = Color.FromRgb(206, 224, 236); canopy = Color.FromRgb(200, 218, 230); crown = Color.FromRgb(196, 218, 232); break;
+            case "green":     cup = Color.FromRgb(200, 216, 188); cushion = Color.FromRgb(210, 224, 200); canopy = Color.FromRgb(204, 218, 194); crown = Color.FromRgb(200, 216, 188); break;
+            case "pink":      cup = Color.FromRgb(242, 200, 194); cushion = Color.FromRgb(246, 214, 208); canopy = Color.FromRgb(244, 208, 202); crown = Color.FromRgb(242, 200, 194); break;
+            default:          cup = Color.FromRgb(226, 227, 229); cushion = Color.FromRgb(206, 206, 210); canopy = Color.FromRgb(214, 214, 218); crown = Color.FromRgb(226, 227, 229); break;
+        }
+        Func<Color, double, Color> shade = (c, f) => Color.FromRgb((byte)Math.Max(0, Math.Min(255, c.R * f)), (byte)Math.Max(0, Math.Min(255, c.G * f)), (byte)Math.Max(0, Math.Min(255, c.B * f)));
+        var edge = new SolidColorBrush(Color.FromArgb(0x38, 0, 0, 0));
+        var c0 = new Canvas { Width = 36, Height = 32, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        // steel headband frame (thin) and the knit mesh canopy hanging below it
+        c0.Children.Add(new Path { Data = Geometry.Parse("M5.5,15 C5.5,4.5 30.5,4.5 30.5,15"), Stroke = new SolidColorBrush(Color.FromRgb(176, 178, 184)), StrokeThickness = 1.3, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round });
+        c0.Children.Add(new Path { Data = Geometry.Parse("M8.5,14 C9,7.5 27,7.5 27.5,14"), Stroke = new SolidColorBrush(canopy), StrokeThickness = 3.2, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round });
+        // telescoping arms
+        foreach (double x in new[] { 5.0, 29.8 })
+        { var arm = new Rectangle { Width = 1.4, Height = 5, Fill = new SolidColorBrush(Color.FromRgb(186, 188, 194)) }; Canvas.SetLeft(arm, x); Canvas.SetTop(arm, 13); c0.Children.Add(arm); }
+        // ear cups: a soft vertical gradient for the anodised aluminium, cushion lining on the inner side
+        foreach (bool leftCup in new[] { true, false })
+        {
+            double x = leftCup ? 1 : 25;
+            var shadow = new Ellipse { Width = 9, Height = 2.6, Fill = new SolidColorBrush(Color.FromArgb(0x30, 0, 0, 0)) }; Canvas.SetLeft(shadow, x + 0.5); Canvas.SetTop(shadow, 30); c0.Children.Add(shadow);
+            var cushionR = new Rectangle { Width = 4, Height = 14, RadiusX = 2, RadiusY = 2, Fill = new SolidColorBrush(cushion), Stroke = edge, StrokeThickness = 0.5 };
+            Canvas.SetLeft(cushionR, leftCup ? x + 7.5 : x - 1.5); Canvas.SetTop(cushionR, 16.5); c0.Children.Add(cushionR);
+            var body = new Rectangle { Width = 10, Height = 15.5, RadiusX = 3.6, RadiusY = 3.6, Stroke = edge, StrokeThickness = 0.6,
+                Fill = new LinearGradientBrush(shade(cup, 1.06), shade(cup, 0.88), new Point(0.3, 0), new Point(0.7, 1)) };
+            Canvas.SetLeft(body, x); Canvas.SetTop(body, 15.5); c0.Children.Add(body);
+        }
+        // Digital Crown on top of the right cup, and the noise-control button beside it
+        var crownR = new Rectangle { Width = 3.6, Height = 2.6, RadiusX = 0.8, RadiusY = 0.8, Fill = new SolidColorBrush(crown), Stroke = edge, StrokeThickness = 0.4 };
+        Canvas.SetLeft(crownR, 29.6); Canvas.SetTop(crownR, 13.3); c0.Children.Add(crownR);
+        var nc = new Rectangle { Width = 3, Height = 1.4, RadiusX = 0.7, RadiusY = 0.7, Fill = new SolidColorBrush(shade(cup, 0.8)) };
+        Canvas.SetLeft(nc, 25.8); Canvas.SetTop(nc, 14.4); c0.Children.Add(nc);
+        return c0;
     }
 
     static UIElement CaseGlyph()
