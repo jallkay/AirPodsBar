@@ -260,6 +260,19 @@ public sealed class L2capMitm : IHciMitm
 
     bool AtCapCore() { return TotalClassicInFlightCore() >= classicMaxBuffers; }
 
+    // Safety valve for a ledger that drifted (a completion we never saw): forget what we think is in flight.
+    public void ClearCreditLedger()
+    {
+        Enter();
+        try
+        {
+            Log("credit ledger cleared: " + TotalClassicInFlightCore() + " packets were still counted in flight");
+            inFlight.Clear();
+            foreach (int h in new List<int>(otherClassicInFlight.Keys)) otherClassicInFlight[h] = 0;
+        }
+        finally { Leave(); }
+    }
+
     public bool NextIsContinuation()
     {
         Enter();
@@ -1070,6 +1083,7 @@ public sealed class L2capMitm : IHciMitm
             int cnt;
             if (otherClassicInFlight.TryGetValue(handle, out cnt))
             {
+                if (AtCapCore()) return false;      // every controller buffer is taken: wait for a completion
                 otherClassicInFlight[handle] = cnt + 1;
                 lastTx = LastTxKind.OtherClassic;
                 lastTxHandle = handle;
@@ -1081,6 +1095,10 @@ public sealed class L2capMitm : IHciMitm
 
         // Never put a Windows fragment inside one of our fragmented PDUs on this link.
         if (NextIsContinuationCore()) return false;
+        // Windows counts only its own packets against the controller's buffers (ours are hidden from it), so
+        // without this it could send its full allowance while ours still occupy slots. Overfilling the Intel
+        // AX210's ACL buffers wedges its bulk OUT endpoint until an HCI reset: no link drop frees it.
+        if (AtCapCore()) return false;
 
         int dataLen = acl.Length - 4;
         int pb = (flags >> 12) & 3;
@@ -1924,6 +1942,17 @@ public sealed class L2capMitm : IHciMitm
 
         m.OnHciEvent(B(EvtDisconnComplete, 4, 0x00, 0x05, 0x00, 0x13));
         Check(m.TotalClassicInFlight() == 4, "other handle pruned: " + m.TotalClassicInFlight());
+        // at the cap Windows waits too, on any tracked handle; a completion lets it go again
+        m.OnHciEvent(ConnComplete(6, B(0x21, 0x22, 0x33, 0x44, 0x55, 0x66), 0));
+        for (int i = 0; i < 3; i++) Check(m.BeginWindowsTx(MakeAclRx(1, 0x41, B(7))), "fill " + i);
+        Check(m.AtClassicCreditCap(), "full again");
+        Check(!m.BeginWindowsTx(MakeAclRx(1, 0x41, B(8))), "Windows waits on the target link at the cap");
+        Check(!m.BeginWindowsTx(MakeAclRx(6, 0x40, B(8))), "Windows waits on another link at the cap");
+        Check(m.BeginWindowsTx(MakeAclRx(0x0EF, 0x40, B(8))), "untracked (LE) handle not held");
+        m.OnHciEvent(B(EvtNumCompletedPackets, 5, 1, 0x01, 0x00, 1, 0x00));
+        Check(m.BeginWindowsTx(MakeAclRx(1, 0x41, B(8))), "goes after a completion");
+        m.ClearCreditLedger();
+        Check(m.TotalClassicInFlight() == 0, "valve clears the ledger");
 
         m.OnHciCommand(B(0x42, 0x20, 0x06, 0x01, 0, 0, 0, 0, 0));
         Check(m.LeScanEnabled == 1, "scan on");
@@ -2150,6 +2179,7 @@ public sealed class L2capMitm : IHciMitm
 
         // Other CIDs (Windows' own CID, AVDTP) and other handles are never offered.
         m.otherClassicInFlight[2] = 0;
+        m.ClearCreditLedger();     // not about credits: no completions are simulated in this test
         Check(m.BeginWindowsTx(MakeAclTx(1, 0x41, sdpRsp)) && m.BeginWindowsTx(MakeAclTx(2, 0x60, sdpRsp)) && m.BeginWindowsTx(MakeAclTx(1, 0x45, sdpRsp)), "others proceed");
         Check(calls == 1, "only the AirPods-side SDP CID on the AirPods link");
 
@@ -2249,8 +2279,10 @@ public sealed class L2capMitm : IHciMitm
     {
         L2capMitm m = new L2capMitm(TestAddr, new FakeSink());
         m.OnHciEvent(ConnComplete(5, B(1, 2, 3, 4, 5, 6), 0));
-        for (int i = 0; i < 7; i++) m.BeginWindowsTx(MakeAclRx(5, 0x40, B(1)));
+        int sent = 0;
+        for (int i = 0; i < 9; i++) if (m.BeginWindowsTx(MakeAclRx(5, 0x40, B(1)))) sent++;
         Check(m.AtClassicCreditCap(), "cap");
+        Check(sent == m.classicMaxBuffers, "Windows held at the cap: sent " + sent);
         m.ResetLink();
         Check(m.TotalClassicInFlight() == 0 && !m.AtClassicCreditCap(), "reset frees stale credits");
         Check(m.BeginWindowsTx(MakeAclRx(5, 0x40, B(1))) && m.TotalClassicInFlight() == 1, "handle still tracked");

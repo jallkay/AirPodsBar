@@ -583,7 +583,7 @@ partial class App
                 else if (k == "ear_pause") earPause = v == "1";
                 else if (k == "ear_pause_mode" && (v == "one" || v == "both")) earPauseMode = v;
                 else if (k == "tray_battery") trayBattery = v == "1";
-                else if (k == "handoff_name" && v.Length > 0 && v != "Mac") handoffName = v;   // "Mac" was the old default
+                else if (k == "handoff_name" && v.Length > 0) handoffName = v;
                 else if (k == "keys")
                 {
                     try
@@ -657,13 +657,24 @@ partial class App
         BuildTray();
 
         StartWatcher();
-        foreach (var verb in new[] { "connect", "disconnect", "toggle", "anc", "transparency", "adaptive", "off" })
+        foreach (var verb in new[] { "connect", "disconnect", "toggle", "anc", "transparency", "adaptive", "off", "reload-name" })
         {
             string v = verb;
             var ev = new System.Threading.EventWaitHandle(false, System.Threading.EventResetMode.AutoReset, "Local\\AirPodsBar." + v);
             System.Threading.ThreadPool.RegisterWaitForSingleObject(ev, (st, to) => ui.BeginInvoke(new Action(() =>
             {
                 Log("command line: " + v);
+                if (v == "reload-name")
+                {
+                    try
+                    {
+                        foreach (var line in System.IO.File.ReadAllLines(System.IO.Path.Combine(dir, "settings.txt")))
+                            if (line.StartsWith("handoff_name=") && line.Length > 13) handoffName = line.Substring(13).Trim();
+                    }
+                    catch { }
+                    Log("hand-over name is now \"" + handoffName + "\"");
+                    return;
+                }
                 if (ModeVerbs.ContainsKey(v)) { if (!AapFresh) Log("noise control needs the AirPodsBar Bluetooth service"); else SetListeningMode(ModeVerbs[v]); return; }
                 bool c = Connected;
                 if (v == "toggle" || (v == "connect" && !c) || (v == "disconnect" && c)) Toggle(true);

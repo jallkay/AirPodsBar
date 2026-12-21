@@ -59,6 +59,7 @@ public interface IHciMitm
     bool HasPendingAapTx();
     bool AtClassicCreditCap();
     int TotalClassicInFlight();
+    void ClearCreditLedger();                    // safety valve: forget the in-flight count
     void AbortTx();
 
     // USB reset / new USB-IP epoch: forget all link state.

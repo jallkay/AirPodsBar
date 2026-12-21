@@ -16,10 +16,11 @@ partial class App
 {
     AapLink link; readonly AapState aap = new AapState();
     static readonly Dictionary<string, int> ModeVerbs = new Dictionary<string, int> { { "off", 1 }, { "anc", 2 }, { "transparency", 3 }, { "adaptive", 4 } };
-    string selfMac, selfName = "Mac", handoffName = DefaultHandoffName();
+    // The iPhone's "Moved to ..." does not print this name: it maps it to an Apple device type ("Mac", "iPad";
+    // anything it doesn't recognise reads "iPhone"). Can be changed with handoff_name= in settings.txt.
+    string selfMac, selfName = "Mac", handoffName = "Mac";
 
-    // What your iPhone shows in "Moved to ...": this PC's maker and model ("Razer Blade 14"), as Windows
-    // reads it from the firmware. Can be changed with handoff_name= in settings.txt.
+    // This PC's maker and model ("Razer Blade 14"), as Windows reads it from the firmware.
     static string DefaultHandoffName()
     {
         try
@@ -191,6 +192,7 @@ partial class App
     // A connect pressed before the AAP channel exists (the AirPods are on the iPhone, so there is no link to the
     // PC yet) goes through Windows' own connect; the Apple take-over messages are then sent as soon as the
     // channel opens, and the relay to the iPhone once the AirPods have said which host it is.
+    string relayLogged;
     DateTime pendingTakeAt = DateTime.MinValue; string pendingTakeWhy; string relayedTo; DateTime relayedAt = DateTime.MinValue;
     bool TakePending { get { return (DateTime.Now - pendingTakeAt).TotalSeconds < 30; } }
     void EndTake() { pendingTakeAt = DateTime.MinValue; takeSentAt = DateTime.MinValue; }
@@ -210,6 +212,7 @@ partial class App
         if (target == relayedTo && (DateTime.Now - relayedAt).TotalSeconds < 20) return;
         relayedTo = target; relayedAt = DateTime.Now;
         link.Send(AapPackets.MediaInformation(target, selfMac, handoffName, false));
+        if (relayLogged != handoffName + target) { relayLogged = handoffName + target; Log("hand-over details sent: name \"" + handoffName + "\", this PC " + selfMac); }
         link.Send(AapPackets.ShowNearbyUI(target));
         link.Send(AapPackets.HijackRequest(target));
         Log("told " + HostName(target) + " the audio is moving to this PC");

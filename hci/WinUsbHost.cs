@@ -228,6 +228,10 @@ public sealed class WinUsbHost : IDisposable
     public readonly UsbDeviceMetadata Meta;
     readonly object bulkOutLock = new object();
     readonly object controlLock = new object();
+    // Diagnostics sink (set by the service): slow control transfers and slow lock waits are reported here.
+    public static Action<string> Trace;
+    static void Slow(string what, long ms) { var t = Trace; if (t != null) try { t("[usb] " + what + " took " + ms + " ms"); } catch { } }
+    PipeIo controlIo;   // used under controlLock only
     // Guards every handle-using call against Dispose (WinUsb_Free / CloseHandle).
     readonly object handleLock = new object();
     volatile bool disposed;
@@ -422,21 +426,40 @@ public sealed class WinUsbHost : IDisposable
                 return true;
             }
 
+            // Overlapped, and waited for OUTSIDE handleLock: a synchronous control transfer held the lock for as
+            // long as the controller took to accept an HCI command (up to WinUSB's 5 s timeout), and while it was
+            // held no bulk OUT write and no IN read could even be started - Bluetooth froze for everything.
             uint xfer;
             bool ok2;
             int e2 = 0;
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            if (controlIo == null) controlIo = new PipeIo(4096);
+            PipeIo cio = controlIo;
+            cio.Ensure(Math.Max(1, buffer.Length));
+            cio.Prepare();
+            bool isIn = (pkt.RequestType & 0x80) != 0;
+            if (!isIn && buffer.Length > 0) Marshal.Copy(buffer, 0, cio.Buffer, buffer.Length);
+            int gen = Thread.VolatileRead(ref abortGeneration);
             lock (handleLock)
             {
                 if (disposed) { error = "device closed"; return false; }
-                ok2 = Native.WinUsb_ControlTransfer(winusbHandle, pkt, buffer.Length == 0 ? null : buffer,
-                    (uint)buffer.Length, out xfer, IntPtr.Zero);
+                ok2 = Native.WinUsb_ControlTransferPtr(winusbHandle, pkt, cio.Buffer, (uint)buffer.Length, IntPtr.Zero, cio.Overlapped);
                 if (!ok2) e2 = Marshal.GetLastWin32Error();
             }
-            if (!ok2)
+            if (!ok2 && e2 != ERROR_IO_PENDING)
             {
                 error = "WinUsb_ControlTransfer failed: " + Win32Msg(e2);
                 return false;
             }
+            if (!WaitIo(winusbHandle, cio, gen, out xfer, out e2))
+            {
+                error = "WinUsb_ControlTransfer failed: " + Win32Msg(e2);
+                return false;
+            }
+            if (sw.ElapsedMilliseconds > 250)
+                Slow(string.Format("control transfer {0:X2}/{1:X2} len {2}{3}", pkt.RequestType, pkt.Request, buffer.Length,
+                    pkt.RequestType == 0x20 && buffer.Length >= 2 ? " (HCI command 0x" + (buffer[0] | (buffer[1] << 8)).ToString("X4") + ")" : ""), sw.ElapsedMilliseconds);
+            if (isIn && xfer > 0) Marshal.Copy(cio.Buffer, buffer, 0, (int)Math.Min(xfer, (uint)buffer.Length));
             int n2 = (int)Math.Min(xfer, (uint)buffer.Length);
             // Keep GET_STATUS(Device) consistent with Remote Wakeup disabled (clear bit 1).
             if (pkt.RequestType == 0x80 && pkt.Request == 0x00 && n2 >= 2)
@@ -483,8 +506,10 @@ public sealed class WinUsbHost : IDisposable
     public bool WritePipe(byte pipeId, byte[] data, int len, PipeIo io, out int transferred, out UsbPipeError error)
     {
         transferred = 0; error = null;
+        var lw = System.Diagnostics.Stopwatch.StartNew();
         lock (bulkOutLock)
         {
+            if (lw.ElapsedMilliseconds > 250) Slow("waiting for the bulk OUT lock", lw.ElapsedMilliseconds);
             io.Ensure(Math.Max(1, len));
             io.Prepare();
             if (len > 0) Marshal.Copy(data, 0, io.Buffer, len);
@@ -492,8 +517,10 @@ public sealed class WinUsbHost : IDisposable
             bool ok;
             int e = 0;
             int gen = Thread.VolatileRead(ref abortGeneration);
+            lw.Restart();
             lock (handleLock)
             {
+                if (lw.ElapsedMilliseconds > 250) Slow("waiting for the handle lock to start a bulk OUT write", lw.ElapsedMilliseconds);
                 if (disposed) { error = new UsbPipeError(UsbPipeErrorKind.Aborted, "device closed", 995); return false; }
                 ok = Native.WinUsb_WritePipe(h, pipeId, io.Buffer, (uint)len, IntPtr.Zero, io.Overlapped);
                 if (!ok) e = Marshal.GetLastWin32Error();
@@ -1177,6 +1204,8 @@ public sealed class WinUsbHost : IDisposable
         public static extern bool WinUsb_SetCurrentAlternateSetting(IntPtr handle, byte alt);
         [DllImport("winusb.dll", SetLastError = true)]
         public static extern bool WinUsb_ControlTransfer(IntPtr handle, WINUSB_SETUP_PACKET setup, byte[] buffer, uint len, out uint transferred, IntPtr overlapped);
+        [DllImport("winusb.dll", SetLastError = true, EntryPoint = "WinUsb_ControlTransfer")]
+        public static extern bool WinUsb_ControlTransferPtr(IntPtr handle, WINUSB_SETUP_PACKET setup, IntPtr buffer, uint len, IntPtr transferred, IntPtr overlapped);
         [DllImport("winusb.dll", SetLastError = true)]
         public static extern bool WinUsb_ReadPipe(IntPtr handle, byte pipe, IntPtr buffer, uint len, IntPtr transferred, IntPtr overlapped);
         [DllImport("winusb.dll", SetLastError = true)]

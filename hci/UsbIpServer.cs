@@ -217,6 +217,7 @@ public static class UsbIpServer
         // Stall watchdog: when a bulk OUT write to the controller started (DateTime ticks, 0 = none pending).
         // The controller takes an ACL packet only when it has a free buffer; if it stops freeing them, every
         // later write (Windows' and ours) queues behind the stuck one and Bluetooth goes dead.
+        public long HeldLogCount;
         public long OutWriteSince;
         public bool StallLogged, StallFreed;
         public byte[] OutWriteData;                 // the packet being written (for the stall report)
@@ -807,6 +808,7 @@ public static class UsbIpServer
     // again. Returns false only if the session is ending.
     static bool BeginWindowsTxWhenAllowed(Session ss, BulkOutQueue q, BulkOutJob job, PipeIo io)
     {
+        long heldSince = -1;
         while (true)
         {
             bool accepted;
@@ -837,9 +839,26 @@ public static class UsbIpServer
                 if (!ss.Running) return false;
                 continue;
             }
-            // At the Classic credit cap: wait for Number_Of_Completed_Packets to free a slot (or, if
-            // the MITM state changed between the two calls, pause 1 ms so this can never spin).
-            q.WaitForCreditChange(seenGen, isCont ? 15 : 1, ss);
+            // At the Classic credit cap: wait for Number_Of_Completed_Packets to free a slot. A slot that
+            // never comes back (a completion we missed) must not freeze Bluetooth: after 2.5 s the ledger is
+            // cleared and Windows goes ahead.
+            bool atCap = false;
+            lock (ss.MitmLock) { try { atCap = ss.Mitm.AtClassicCreditCap(); } catch { } }
+            if (atCap)
+            {
+                long now = NowMs;
+                if (heldSince < 0) heldSince = now;
+                else if (now - heldSince > 2500)
+                {
+                    lock (ss.MitmLock) { try { ss.Mitm.ClearCreditLedger(); } catch (Exception ex) { MitmFault(ss, "ClearCreditLedger", ex); } }
+                    ss.Log("[credits] Windows' packet waited 2.5 s for a free controller buffer: ledger cleared");
+                    heldSince = -1;
+                    continue;
+                }
+                long hs = Interlocked.Read(ref ss.HeldLogCount);
+                if (hs < 20 && heldSince == now) { Interlocked.Increment(ref ss.HeldLogCount); }
+            }
+            q.WaitForCreditChange(seenGen, isCont || atCap ? 15 : 1, ss);
         }
     }
 
@@ -973,7 +992,10 @@ public static class UsbIpServer
                 // Deliver strictly to the next LIVE (non-unlinked) URB so an unlinked suspend URB can
                 // NEVER swallow an incoming HCI Connection Complete or ACL packet.
                 PendingInUrb urb;
+                long waitStart = NowMs;
                 if (!queue.WaitPopLive(ss, out urb)) break;
+                long waited = NowMs - waitStart;
+                if (waited > 250) ss.Log(string.Format("[usb] IN 0x{0:X2}: held a {1}-byte packet {2} ms waiting for Windows to ask for it", pipeId, payload.Length, waited));
                 int sendLen = Math.Min(payload.Length, urb.TransferLen);
                 ss.SendRetSubmit(urb.Seqnum, 0, sendLen, payload, sendLen);
             }

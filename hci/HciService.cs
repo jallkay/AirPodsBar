@@ -598,7 +598,12 @@ public sealed class HciPipeServer : IHciSink
                     if (IsPrivateFrame(data)) { c.Enqueue(BuildStatus("send: mic/head-tracking streams are not available over this pipe")); return; }
                     if (m == null || l == null) { c.Enqueue(BuildStatus("proxy not active")); return; }
                     string err;
-                    lock (l) err = m.QueueAapPayload(data);
+                    var lw = System.Diagnostics.Stopwatch.StartNew();
+                    lock (l)
+                    {
+                        if (lw.ElapsedMilliseconds > 250) HciLog.Info("[pipe] waited " + lw.ElapsedMilliseconds + " ms for the link lock to queue an AAP packet");
+                        err = m.QueueAapPayload(data);
+                    }
                     if (err != null) { Broadcast(BuildStatus(err)); return; }
                     w.Notify();
                     // Remember non-echoing settings writes (not listening mode 0x0D) for replay to new clients.
@@ -776,6 +781,7 @@ public static class HciProgram
     public static int Main(string[] args)
     {
         AppDomain.CurrentDomain.UnhandledException += OnUnhandled;
+        WinUsbHost.Trace = line => HciLog.Info(line);
         try
         {
             if (args.Length == 0) { Usage(); return 0; }
