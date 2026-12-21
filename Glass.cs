@@ -22,45 +22,77 @@ using SD = System.Drawing;
 
 class Tile
 {
+    // One battery tile: ring + glyph, percentage, and a label that says where the bud is.
+    // A bud that has just moved (out of the case, into an ear...) lifts on a spring, gets a soft blue halo
+    // pulse and a label naming the change ("Left · Out of case"); the other tiles step back while it does.
     public readonly StackPanel Root = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center };
     readonly Ellipse track = new Ellipse { StrokeThickness = 5 };
     readonly Path glow = new Path { StrokeThickness = 11, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round };
     readonly Path ring = new Path { StrokeThickness = 5, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round };
+    readonly Ellipse halo = new Ellipse { StrokeThickness = 2, Opacity = 0, IsHitTestVisible = false };
+    readonly Ellipse focusDisc = new Ellipse { Opacity = 0, IsHitTestVisible = false };
     readonly Border ear;
-    readonly TextBlock pct = new TextBlock { FontSize = 15, FontWeight = FontWeights.SemiBold };
+    readonly UIElement glyph;
+    readonly TextBlock pct = new TextBlock { FontSize = 15, FontWeight = FontWeights.SemiBold, FontFamily = new FontFamily("Segoe UI Variable Display, Segoe UI") };
     readonly TextBlock bolt = new TextBlock { Text = "\uE945", FontSize = 12, Margin = new Thickness(0, 3, 3, 0), FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets") };
-    readonly TextBlock label = new TextBlock { FontSize = 12, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 1, 0, 0) };
+    readonly TextBlock label = new TextBlock { FontSize = 12, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 1, 0, 0), FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI") };
+    readonly TranslateTransform lift = new TranslateTransform();
+    readonly ScaleTransform haloScale = new ScaleTransform(1, 1, 33, 33);
     readonly string name;
+    readonly bool isCase;
     string sig;
-    static readonly Color Green = Color.FromRgb(52, 199, 89), Red = Color.FromRgb(255, 69, 58);
+    int loc = -2;                    // -1 unknown, 0 out, 1 in ear, 2 in case
+    string moveText; DateTime movedAt = DateTime.MinValue;
+    public bool Focused { get { return (DateTime.Now - movedAt).TotalSeconds < 4; } }
+    static readonly Color Green = Color.FromRgb(52, 199, 89), Red = Color.FromRgb(255, 69, 58), Blue = Color.FromRgb(10, 132, 255);
 
-    public Tile(string name, UIElement glyph)
+    public Tile(string name, UIElement glyph, bool isCase)
     {
-        this.name = name;
+        this.name = name; this.glyph = glyph; this.isCase = isCase;
         var g = new Grid { Width = 66, Height = 66 };
-        g.Children.Add(track); g.Children.Add(glow); g.Children.Add(ring); g.Children.Add(glyph);
+        halo.RenderTransform = haloScale;
+        g.Children.Add(focusDisc); g.Children.Add(halo);
+        g.Children.Add(track); g.Children.Add(glow); g.Children.Add(ring);
+        var gh = new Grid(); gh.Children.Add(glyph); gh.RenderTransform = lift;
+        g.Children.Add(gh);
         ear = new Border
         {
-            Width = 15, Height = 15, CornerRadius = new CornerRadius(7.5), Background = new SolidColorBrush(Color.FromRgb(0, 122, 255)),
+            Width = 15, Height = 15, CornerRadius = new CornerRadius(7.5), Background = new SolidColorBrush(Blue),
             BorderBrush = Brushes.White, BorderThickness = new Thickness(1.5), Visibility = Visibility.Collapsed,
             HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 1, 1, 0),
             Child = new TextBlock { Text = "\uE767", FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = 7, Foreground = Brushes.White, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center }
         };
         g.Children.Add(ear);
         Root.Children.Add(g);
-        var pr = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 8, 0, 0) };
+        var pr = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 8, 0, 0), Height = 21 };
         bolt.Foreground = new SolidColorBrush(Green);
         pr.Children.Add(bolt); pr.Children.Add(pct);
         Root.Children.Add(pr);
         Root.Children.Add(label);
     }
 
-    public void Set(int p, bool charging, bool inEar, bool stale, bool light, Brush fg, Brush fg2, Brush trackB)
+    static string Where(int l) { return l == 1 ? "In ear" : l == 0 ? "Out" : l == 2 ? "In case" : ""; }
+    static string Move(int from, int to)
     {
-        string s = p + "|" + charging + "|" + inEar + "|" + stale + "|" + light;
-        if (s == sig) return;
+        if (to == 1) return "In ear";
+        if (to == 2) return "In case";
+        if (to == 0) return from == 2 ? "Out of case" : from == 1 ? "Out of ear" : "Out";
+        return "";
+    }
+
+    // p: percent (-1 unknown); loc: where the bud is (ignored for the case); detail: extra word for the case ("Open")
+    public void Set(int p, bool charging, int newLoc, string detail, bool stale, bool light, Brush fg, Brush fg2, Brush trackB, bool animate)
+    {
+        bool moved = !isCase && newLoc >= 0 && loc >= 0 && newLoc != loc;
+        if (moved) { moveText = Move(loc, newLoc); movedAt = DateTime.Now; }
+        bool focus = Focused;
+        string s = p + "|" + charging + "|" + newLoc + "|" + detail + "|" + stale + "|" + light + "|" + focus;
+        int prevLoc = loc;
+        if (!isCase && newLoc != -2) loc = newLoc;
+        if (s == sig && !moved) return;
         sig = s;
         track.Stroke = trackB;
+        bool inCase = !isCase && loc == 2;
         if (p >= 0)
         {
             double f = Math.Max(0.002, Math.Min(0.998, p / 100.0)), rr = 30.5, c = 33, a = f * 2 * Math.PI;
@@ -68,18 +100,60 @@ class Tile
             fig.Segments.Add(new ArcSegment(new Point(c + rr * Math.Sin(a), c - rr * Math.Cos(a)), new Size(rr, rr), 0, f > 0.5, SweepDirection.Clockwise, true));
             var geo = new PathGeometry(); geo.Figures.Add(fig); geo.Freeze();
             var col = p <= 20 ? Red : Green;
+            bool dim = stale || inCase;
             ring.Data = geo; glow.Data = geo;
-            ring.Stroke = new SolidColorBrush(stale ? Color.FromArgb(0x70, col.R, col.G, col.B) : col);
-            glow.Stroke = new SolidColorBrush(Color.FromArgb(stale ? (byte)0 : (byte)0x30, col.R, col.G, col.B));
+            ring.Stroke = new SolidColorBrush(dim ? Color.FromArgb(0x80, col.R, col.G, col.B) : col);
+            glow.Stroke = new SolidColorBrush(Color.FromArgb(dim ? (byte)0 : (byte)0x30, col.R, col.G, col.B));
             ring.Visibility = glow.Visibility = Visibility.Visible;
         }
         else ring.Visibility = glow.Visibility = Visibility.Collapsed;
-        pct.Text = p >= 0 ? p + "%" : "\u2014";
-        pct.Foreground = stale ? fg2 : fg;
-        bolt.Visibility = charging ? Visibility.Visible : Visibility.Collapsed;
-        ear.Visibility = inEar ? Visibility.Visible : Visibility.Collapsed;
-        label.Text = inEar ? name + " \u00B7 in ear" : name;
-        label.Foreground = fg2;
+        pct.Text = p >= 0 ? p + "%" : "";
+        pct.Foreground = stale || inCase ? fg2 : fg;
+        bolt.Visibility = charging && p >= 0 ? Visibility.Visible : Visibility.Collapsed;
+        ear.Visibility = !isCase && loc == 1 ? Visibility.Visible : Visibility.Collapsed;
+
+        // label: "Left · In ear" / "Left · Out of case" (just moved, in blue) / "Case · Open"
+        string state = isCase ? detail : (focus && moveText != null ? moveText : Where(loc));
+        label.Text = string.IsNullOrEmpty(state) ? name : name + " \u00B7 " + state;
+        label.Foreground = focus ? new SolidColorBrush(light ? Color.FromRgb(0, 113, 227) : Color.FromRgb(64, 156, 255)) : fg2;
+        label.FontWeight = focus ? FontWeights.SemiBold : FontWeights.Normal;
+
+        // glyph: lifted when out, resting when in the ear, sunk and faded when back in the case
+        double y = isCase ? 0 : loc == 0 ? -4 : loc == 2 ? 3 : 0;
+        double op = isCase ? 1 : loc == 2 ? 0.45 : 1;
+        focusDisc.Fill = new SolidColorBrush(light ? Color.FromArgb(0x16, 10, 132, 255) : Color.FromArgb(0x26, 64, 156, 255));
+        halo.Stroke = new SolidColorBrush(light ? Color.FromRgb(0, 113, 227) : Color.FromRgb(64, 156, 255));
+        if (animate && moved)
+        {
+            var spring = new ElasticEase { Oscillations = 1, Springiness = 6, EasingMode = EasingMode.EaseOut };
+            lift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(y + (prevLoc == 2 ? 6 : -3), y, TimeSpan.FromMilliseconds(620)) { EasingFunction = spring });
+            glyph.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(op, TimeSpan.FromMilliseconds(260)));
+            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            haloScale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.92, 1.28, TimeSpan.FromMilliseconds(900)) { EasingFunction = ease });
+            haloScale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.92, 1.28, TimeSpan.FromMilliseconds(900)) { EasingFunction = ease });
+            halo.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0.75, 0, TimeSpan.FromMilliseconds(900)) { EasingFunction = ease });
+        }
+        else if (!animate)
+        {
+            lift.BeginAnimation(TranslateTransform.YProperty, null); lift.Y = y;
+            glyph.BeginAnimation(UIElement.OpacityProperty, null); glyph.Opacity = op;
+        }
+        else
+        {
+            lift.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(y, TimeSpan.FromMilliseconds(300)) { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut } });
+            glyph.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(op, TimeSpan.FromMilliseconds(260)));
+        }
+        double fd = focus ? 1 : 0;
+        if (animate) focusDisc.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(fd, TimeSpan.FromMilliseconds(focus ? 200 : 500)));
+        else { focusDisc.BeginAnimation(UIElement.OpacityProperty, null); focusDisc.Opacity = fd; }
+    }
+
+    // the other tiles step back while one bud has the spotlight
+    public void SetDimmed(bool dim, bool animate)
+    {
+        double o = dim ? 0.5 : 1;
+        if (animate) Root.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(o, TimeSpan.FromMilliseconds(dim ? 220 : 450)));
+        else { Root.BeginAnimation(UIElement.OpacityProperty, null); Root.Opacity = o; }
     }
 }
 
@@ -165,7 +239,7 @@ class Popup : Window
         head.Children.Add(titles);
         stack.Children.Add(head);
         // batteries
-        left = new Tile("Left", Bud(true)); right = new Tile("Right", Bud(false)); caseT = new Tile("Case", CaseGlyph());
+        left = new Tile("Left", Bud(true), false); right = new Tile("Right", Bud(false), false); caseT = new Tile("Case", CaseGlyph(), true);
         var row = new Grid { Margin = new Thickness(0, 18, 0, 16) };
         for (int i = 0; i < 3; i++) row.ColumnDefinitions.Add(new ColumnDefinition());
         Grid.SetColumn(left.Root, 0); Grid.SetColumn(right.Root, 1); Grid.SetColumn(caseT.Root, 2);
@@ -287,7 +361,67 @@ class Popup : Window
     Brush Fg2 { get { return new SolidColorBrush(light ? Color.FromArgb(0xA0, 30, 30, 34) : Color.FromArgb(0xB0, 255, 255, 255)); } }
     Brush Track { get { return new SolidColorBrush(light ? Color.FromArgb(0x1E, 0, 0, 0) : Color.FromArgb(0x30, 255, 255, 255)); } }
 
-    PodState lastS; int lastCase = -1; Color lastDot;
+    PodState lastS; int lastCase = -1, lastL = -1, lastR = -1; Color lastDot;
+    DispatcherTimer focusTimer; bool previewing;
+
+    // debug: render the card over a sample backdrop to a PNG (no screen capture, no animation)
+    public void SavePreview(string path, PodState s, string statusText, ImageSource backdrop)
+    {
+        previewing = true;
+        Render("AirPods Pro", statusText, Green, s, s != null ? s.Case : -1, false, true, "Ctrl + Alt + A to switch");
+        double W = GW + 2 * M;
+        outer.Measure(new Size(W, double.PositiveInfinity));
+        double H = outer.DesiredSize.Height;
+        outer.Arrange(new Rect(0, 0, W, H)); outer.UpdateLayout();
+        var dv = new DrawingVisual();
+        using (var dc = dv.RenderOpen())
+        {
+            dc.DrawImage(backdrop, new Rect(0, 0, W, H));
+            // stand-in for the live glass: the backdrop blurred is approximated by a frosted tint
+            dc.DrawRoundedRectangle(new SolidColorBrush(light ? Color.FromArgb(0xC8, 246, 246, 250) : Color.FromArgb(0xB8, 38, 38, 44)),
+                new Pen(new SolidColorBrush(Color.FromArgb(0x50, 255, 255, 255)), 1), new Rect(M, M, GW, H - 2 * M), R, R);
+        }
+        int sc = 2;
+        var bg = new RenderTargetBitmap((int)(W * sc), (int)(H * sc), 96 * sc, 96 * sc, PixelFormats.Pbgra32);
+        bg.Render(dv);
+        glassLayer.Background = Brushes.Transparent; shadowLayer.Background = null;
+        bg.Render(outer);
+        var enc = new PngBitmapEncoder(); enc.Frames.Add(BitmapFrame.Create(bg));
+        using (var f = System.IO.File.Create(path)) enc.Save(f);
+    }
+    public void SetLightForPreview(bool l) { light = l; ApplyTheme(); }
+
+    public static void Previews(string dir)
+    {
+        System.IO.Directory.CreateDirectory(dir);
+        // a soft wallpaper-like backdrop
+        var wall = new DrawingVisual();
+        using (var dc = wall.RenderOpen())
+        {
+            dc.DrawRectangle(new LinearGradientBrush(Color.FromRgb(38, 52, 92), Color.FromRgb(120, 64, 110), 35), null, new Rect(0, 0, 460, 520));
+            dc.DrawEllipse(new RadialGradientBrush(Color.FromArgb(0xA0, 255, 160, 90), Color.FromArgb(0, 255, 160, 90)), null, new Point(380, 120), 220, 220);
+            dc.DrawEllipse(new RadialGradientBrush(Color.FromArgb(0x90, 80, 170, 255), Color.FromArgb(0, 80, 170, 255)), null, new Point(60, 420), 260, 260);
+        }
+        var wb = new RenderTargetBitmap(460, 520, 96, 96, PixelFormats.Pbgra32); wb.Render(wall); wb.Freeze();
+        Func<int, bool, int, bool, int, bool, bool, PodState> st = (l, lEar, r, rEar, c, both, lid) => new PodState
+        {
+            L = l, R = r, Case = c, LEar = lEar, REar = rEar, BothInCase = both, LidOpen = lid,
+            LChg = both, RChg = both, CaseChg = false, At = DateTime.Now
+        };
+        foreach (bool lt in new[] { false, true })
+        {
+            string sfx = lt ? "-light" : "-dark";
+            var p = new Popup(); p.SetLightForPreview(lt);
+            p.SavePreview(System.IO.Path.Combine(dir, "1-case-open" + sfx + ".png"), st(80, false, 80, false, 50, true, true), "Case open", wb);
+            p.SavePreview(System.IO.Path.Combine(dir, "2-left-out" + sfx + ".png"), st(80, false, -1, false, -1, false, true), "Left out of case", wb);
+            p.SavePreview(System.IO.Path.Combine(dir, "3-left-in-ear" + sfx + ".png"), st(80, true, -1, false, -1, false, true), "Left in ear", wb);
+            var q = new Popup(); q.SetLightForPreview(lt);
+            var s4 = st(78, true, 80, false, 50, false, true); s4.RChg = true;
+            q.SavePreview(System.IO.Path.Combine(dir, "4-left-only-settled" + sfx + ".png"), s4, "Left in ear \u00B7 Right in case", wb);
+            var r = new Popup(); r.SetLightForPreview(lt);
+            r.SavePreview(System.IO.Path.Combine(dir, "5-both-in-ear" + sfx + ".png"), st(78, true, 77, true, 50, false, false), "Connected to this PC", wb);
+        }
+    }
 
     // ---- connect progress: spinning ring -> white disc with a green tick drawn in (Apple style)
     readonly Grid ind = new Grid { Width = 20, Height = 20, Margin = new Thickness(0, 0, 9, 0), Visibility = Visibility.Collapsed };
@@ -368,9 +502,25 @@ class Popup : Window
         Brush fg = Fg, fg2 = Fg2, tr = Track;
         title.Foreground = fg; status.Foreground = fg2; hint.Foreground = fg2; hint.Opacity = 0.8;
         int caseVal = s != null && s.Case >= 0 ? s.Case : lastCase;
-        left.Set(s == null ? -1 : s.L, s != null && s.LChg, s != null && s.LEar, false, light, fg, fg2, tr);
-        right.Set(s == null ? -1 : s.R, s != null && s.RChg, s != null && s.REar, false, light, fg, fg2, tr);
-        caseT.Set(caseVal, s != null && s.CaseChg, false, s == null || (s.Case < 0 && caseVal >= 0), light, fg, fg2, tr);
+        // A bud in the case isn't the one broadcasting, so its battery is often missing from the advert:
+        // show the last level we knew, faded, rather than a dash.
+        if (s != null && s.L >= 0) lastL = s.L;
+        if (s != null && s.R >= 0) lastR = s.R;
+        int lv = s != null && s.L >= 0 ? s.L : lastL, rv = s != null && s.R >= 0 ? s.R : lastR;
+        int ll = s == null ? -1 : App.Loc(s, true), rl = s == null ? -1 : App.Loc(s, false);
+        bool anim = IsVisible && !previewing;
+        left.Set(lv, s != null && s.LChg, ll, null, s == null || s.L < 0, light, fg, fg2, tr, anim);
+        right.Set(rv, s != null && s.RChg, rl, null, s == null || s.R < 0, light, fg, fg2, tr, anim);
+        caseT.Set(caseVal, s != null && s.CaseChg, -2, s != null && s.LidOpen && (ll == 2 || rl == 2 || s.BothInCase) ? "Open" : null,
+            s == null || (s.Case < 0 && caseVal >= 0), light, fg, fg2, tr, anim);
+        bool lf = left.Focused, rf = right.Focused;
+        left.SetDimmed((rf && !lf), anim); right.SetDimmed((lf && !rf), anim); caseT.SetDimmed(lf || rf, anim);
+        if ((lf || rf) && focusTimer == null)
+        {
+            focusTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(4.1) };
+            focusTimer.Tick += delegate { focusTimer.Stop(); focusTimer = null; UpdateValues(); };
+            focusTimer.Start();
+        }
         // auto chip: tinted glass when on
         chipText.Text = auto ? "Auto" : "Manual";
         chipText.Foreground = auto ? Brushes.White : fg;

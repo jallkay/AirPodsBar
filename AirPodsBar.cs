@@ -490,6 +490,8 @@ partial class App
             System.IO.File.WriteAllText(System.IO.Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "audiotest.txt"), sb.ToString());
             return;
         }
+        int pv = Array.IndexOf(args, "--preview-popup");   // debug: render the popup in sample states to PNGs
+        if (pv >= 0) { Popup.Previews(args[pv + 1]); return; }
         int ri = Array.IndexOf(args, "--replay");      // debug: run recorded adverts through the event logic
         if (ri >= 0)
         {
@@ -733,7 +735,7 @@ partial class App
     static bool Near(int a, int b) { return a < 0 || b < 0 || Math.Abs(a - b) <= 10; }
 
     // where a bud is: 0 = out, 1 = in ear, 2 = in case
-    static int Loc(PodState s, bool left)
+    internal static int Loc(PodState s, bool left)
     {
         bool ear = left ? s.LEar : s.REar, chg = left ? s.LChg : s.RChg;
         int batt = left ? s.L : s.R, other = left ? s.R : s.L;
