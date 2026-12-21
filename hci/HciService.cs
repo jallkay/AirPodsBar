@@ -439,9 +439,9 @@ public sealed class HciPipeServer : IHciSink
         Broadcast(line);
     }
 
-    public void BleProximity(int rssi, byte[] appleMfgData)
+    public void BleProximity(int rssi, ulong address, byte[] appleMfgData)
     {
-        Broadcast("ble " + rssi.ToString(CultureInfo.InvariantCulture) + " " + HciHex.Encode(appleMfgData));
+        Broadcast("ble " + rssi.ToString(CultureInfo.InvariantCulture) + " " + address.ToString("X12") + " " + HciHex.Encode(appleMfgData));
     }
 
     public void IncomingAcl() { Broadcast("acl-incoming"); }
@@ -790,11 +790,13 @@ public static class HciProgram
             }
             bool force = args.Any(a => a.Equals("--force", StringComparison.OrdinalIgnoreCase));
             bool auto = args.Any(a => a.Equals("--auto-takeover", StringComparison.OrdinalIgnoreCase));
+            Pairings.AllowClassicHid = args.Any(a => a.Equals("--allow-classic-hid", StringComparison.OrdinalIgnoreCase));
             switch (mode)
             {
                 case "--status": return Status(mac);
                 case "--selftest": return SelfTests();
                 case "--restore-bluetooth": return CmdRestore(force);
+                case "--repair-bluetooth": return CmdRepair();
                 case "--run-console": return CmdRunConsole(auto, mac);
                 case "--service": HciLog.ToConsole = false; return HciScm.Run(mac);
                 case "--install-service": return HciServiceSetup.Install(mac);
@@ -814,6 +816,7 @@ public static class HciProgram
             "  AirPodsHci --status                          read-only report\n" +
             "  AirPodsHci --selftest                        in-memory self-tests\n" +
             "  AirPodsHci --restore-bluetooth [--force]     put the Bluetooth adapter back on its own driver (Admin)\n" +
+            "  AirPodsHci --repair-bluetooth                remove WinUSB leftovers from the adapter and re-plug it (Admin)\n" +
             "  AirPodsHci --run-console [--auto-takeover] [--mac XXXXXXXXXXXX]\n" +
             "                                               run the proxy here; Ctrl+C restores Bluetooth (Admin)\n" +
             "  AirPodsHci --install-service [--mac ...]     install + start the AirPodsBarHci service (Admin)\n" +
@@ -936,6 +939,22 @@ public static class HciProgram
         catch (RebootRequiredException e) { Console.Error.WriteLine("RESTART NEEDED: " + e.Message); return 3; }
         catch (Exception e) { Console.Error.WriteLine("ERROR: " + e.Message); return 1; }
         finally { if (haveGuard) DriverSwap.ReleaseGuard(); }
+    }
+
+    // For a radio that is on its own driver but that apps can't use (WinUSB's admin-only security left behind).
+    static int CmdRepair()
+    {
+        if (!RequireAdmin()) return 1;
+        HciLog.EnableFile();
+        if (HciServiceSetup.IsRunning()) { Console.Error.WriteLine("ERROR: stop the " + ServiceName + " service first."); return 1; }
+        string why;
+        BtAdapter a = DriverSwap.FindPhysicalAdapter(out why);
+        if (a == null) { Console.Error.WriteLine("ERROR: " + why); return 1; }
+        if (a.IsWinUsb || a.HasNoDriver) { Console.Error.WriteLine("ERROR: the adapter isn't on its own driver; run --restore-bluetooth"); return 1; }
+        string m = DriverSwap.CleanAndReplug(a.InstanceId, a.Service, true);
+        HciLog.Flush(2000);
+        Console.WriteLine("OK: " + m);
+        return 0;
     }
 
     static int CmdRunConsole(bool autoTakeover, string mac)
@@ -1134,6 +1153,12 @@ public static class HciProgram
                     HciLog.Info("[usbip] attach succeeded");
                     if (pipe != null) pipe.SetAttached(true);
                     DriverSwap.DisableVirtualSelectiveSuspend(instanceId);
+                    // Let the stack bring the virtual adapter up, then make bthserv re-learn the radio and carry the
+                    // LE devices' IDs onto the new adapter's device entries.
+                    SleepWhileRunning(6000);
+                    if (!running) return;
+                    DriverSwap.RefreshBluetoothService("virtual adapter attached");
+                    try { Pairings.CarryLeDeviceIds(); } catch (Exception e) { HciLog.Info("[pairings] carry IDs: " + e.Message); }
                     return;
                 }
                 Error = "usbip attach failed: " + r.Describe();
@@ -1345,6 +1370,7 @@ public static class HciProgram
             Run("DriverSwap", DriverSwap.SelfTest),
             Run("Pipe", PipeSelfTest),
             Run("SdpDid", SdpDid.SelfTest),
+            Run("Pairings", Pairings.SelfTest),
             Run("L2capMitm", L2capMitm.SelfTest),
         });
     }

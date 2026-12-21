@@ -19,6 +19,7 @@ partial class App
     string selfMac, selfName = "Mac", handoffName = "Mac";
     readonly HashSet<string> greetedHosts = new HashSet<string>();
     string prevDefault;                       // Windows' output before we moved it to the AirPods
+    internal DateTime pipeBleAt = DateTime.MinValue;
     DateTime takeSentAt = DateTime.MinValue, releaseSentAt = DateTime.MinValue;
     bool keysRequested;
 
@@ -28,7 +29,7 @@ partial class App
 
     void StartAap()
     {
-        string n; selfMac = Radio.Address(out n);
+        string n; selfMac = Radio.Address(out n); radioSeen = selfMac;
         Log("this PC's Bluetooth address " + (selfMac == null ? "unknown" : "known") + "; AAP service pipe: " + AapLink.PipeName);
         link = new AapLink();
         link.Log += s => Log(s);
@@ -40,6 +41,15 @@ partial class App
         }));
         link.Status += s => ui.BeginInvoke(new Action(() => OnLinkStatus()));
         link.Frame += f => ui.BeginInvoke(new Action(() => { try { aap.Parse(f); } catch (Exception ex) { Log("aap parse: " + ex.Message); } }));
+        // The service sees every advert the radio receives (Windows' own scanner may not deliver them while the
+        // radio is behind the proxy): use those, and skip the duplicates from Windows while they flow.
+        link.Ble += (rssi, addr, d) =>
+        {
+            var st = PodState.Parse(d, model, rssi, addr);
+            if (st == null) return;
+            pipeBleAt = DateTime.Now;
+            ui.BeginInvoke(new Action(() => OnAdvert(st)));
+        };
         link.IncomingAcl += () => ui.BeginInvoke(new Action(() => Log("AirPods are connecting (ACL request)")));
         aap.Changed += what => OnAap(what);
         aap.RelayFromHost += (sender, giveUp) => Log("relay from " + HostName(sender) + ": " + (giveUp ? "wants the audio" : "show nearby UI"));

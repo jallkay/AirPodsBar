@@ -83,7 +83,7 @@ public interface IHciMitm
 public interface IHciSink
 {
     void AapFrame(byte[] aap);                          // one AAP payload from the AirPods
-    void BleProximity(int rssi, byte[] appleMfgData);   // Apple 0x004C manufacturer data seen in LE adverts
+    void BleProximity(int rssi, ulong address, byte[] appleMfgData);   // Apple 0x004C proximity record seen in LE adverts; address as WinRT's BluetoothAddress
     void IncomingAcl();                                 // the AirPods are connecting (before BLE shows it)
     void StatusChanged();                               // IHciMitm state changed (open/closed, handle, safe mode)
     void Log(string line);

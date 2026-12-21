@@ -17,7 +17,7 @@ sealed class AapLink
 {
     public const string PipeName = "AirPodsBarHci";
     public event Action<byte[]> Frame;                 // one AAP payload (04 00 04 00 ...)
-    public event Action<int, byte[]> Ble;              // rssi, Apple manufacturer data seen by the controller
+    public event Action<int, ulong, byte[]> Ble;       // rssi, address, Apple proximity record seen by the controller
     public event Action IncomingAcl;
     public event Action<string> Status;                // the raw status line
     public event Action<bool> ServiceUp;               // the pipe connected / dropped
@@ -76,8 +76,8 @@ sealed class AapLink
             if (kind == "aap") { var b = Hex(rest); if (b != null && Frame != null) Frame(b); }
             else if (kind == "ble")
             {
-                int s2 = rest.IndexOf(' ');
-                if (s2 > 0 && Ble != null) { var b = Hex(rest.Substring(s2 + 1)); if (b != null) Ble(int.Parse(rest.Substring(0, s2)), b); }
+                var f = rest.Split(' ');
+                if (f.Length == 3 && Ble != null) { var b = Hex(f[2]); if (b != null) Ble(int.Parse(f[0]), Convert.ToUInt64(f[1], 16), b); }
             }
             else if (kind == "acl-incoming") { if (IncomingAcl != null) IncomingAcl(); }
             else if (kind == "status")
@@ -91,7 +91,13 @@ sealed class AapLink
                 AapOpen = open; AclHandle = h;
                 if (Status != null) Status(rest);
             }
-            else if (kind == "log") { if (Log != null) Log("service: " + rest); }
+            else if (kind == "log")
+            {
+                // the service's own log has the packet trace; keep only its milestones here
+                if (Log != null && rest.IndexOf("[hci ", StringComparison.Ordinal) < 0 && rest.IndexOf("[usbip] EP0", StringComparison.Ordinal) < 0
+                    && rest.IndexOf("Bulk OUT", StringComparison.Ordinal) < 0 && rest.IndexOf("[usbip] UNLINK", StringComparison.Ordinal) < 0)
+                    Log("service: " + rest);
+            }
         }
         catch (Exception ex) { if (Log != null) Log("aap link: bad line (" + ex.Message + ")"); }
     }

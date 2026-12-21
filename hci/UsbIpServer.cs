@@ -923,7 +923,7 @@ public static class UsbIpServer
         TraceHciEvent(ss, slice);
         try
         {
-            BleProximityReports.Visit(slice, delegate(int rssi, byte[] tlv)
+            BleProximityReports.Visit(slice, delegate(int rssi, ulong addr, byte[] tlv)
             {
                 long now = NowMs;
                 if (tlv.Length >= 5 && tlv[3] == 0x30 && tlv[4] == 0x20 && now - Interlocked.Read(ref lastBleLogMs) >= 2000)
@@ -931,7 +931,7 @@ public static class UsbIpServer
                     Interlocked.Exchange(ref lastBleLogMs, now);
                     ss.Log("[hci +" + Elapsed + "s] BLE 0x2030 rssi=" + rssi);
                 }
-                try { ss.Sink.BleProximity(rssi, tlv); } catch { }
+                try { ss.Sink.BleProximity(rssi, addr, tlv); } catch { }
             });
         }
         catch (Exception ex)
@@ -2128,7 +2128,7 @@ public static class BleProximityReports
     const int APPLE_COMPANY_ID = 0x004C;
     const byte CONTINUITY_TYPE_PROXIMITY_PAIRING = 0x07;
 
-    public static void Visit(byte[] ev, Action<int, byte[]> emit)
+    public static void Visit(byte[] ev, Action<int, ulong, byte[]> emit)
     {
         if (ev == null || ev.Length < 4 || ev[0] != 0x3E) return;
         if (ev[1] + 2 != ev.Length) return;
@@ -2139,11 +2139,13 @@ public static class BleProximityReports
         {
             int rem = ev.Length - p;
             int rssi, dataStart, dataLen;
+            ulong addr;
             bool complete;
             if (sub == 0x02 && rem >= 10)
             {
                 int end = 9 + ev[p + 8];
                 if (end >= rem) return;
+                addr = Addr(ev, p + 2);
                 rssi = ev[p + end];
                 dataStart = p + 9;
                 dataLen = end - 9;
@@ -2154,6 +2156,7 @@ public static class BleProximityReports
             {
                 int end = 24 + ev[p + 23];
                 if (end > rem) return;
+                addr = Addr(ev, p + 3);
                 rssi = ev[p + 13];
                 dataStart = p + 24;
                 dataLen = end - 24;
@@ -2161,11 +2164,19 @@ public static class BleProximityReports
                 p += end;
             }
             else return;
-            if (complete && rssi != 0x7F) VisitAdData(ev, dataStart, dataLen, (sbyte)(byte)rssi, emit);
+            if (complete && rssi != 0x7F) VisitAdData(ev, dataStart, dataLen, (sbyte)(byte)rssi, addr, emit);
         }
     }
 
-    static void VisitAdData(byte[] buf, int start, int len, int rssi, Action<int, byte[]> emit)
+    // HCI carries the address little-endian: read as a little-endian 48-bit number it equals WinRT's BluetoothAddress.
+    static ulong Addr(byte[] b, int o)
+    {
+        ulong a = 0;
+        for (int i = 5; i >= 0; i--) a = a << 8 | b[o + i];
+        return a;
+    }
+
+    static void VisitAdData(byte[] buf, int start, int len, int rssi, ulong addr, Action<int, ulong, byte[]> emit)
     {
         int q = start, lim = start + len;
         while (q < lim)
@@ -2186,7 +2197,7 @@ public static class BleProximityReports
                 {
                     byte[] tlv = new byte[tl];
                     Buffer.BlockCopy(buf, b, tlv, 0, tl);
-                    emit(rssi, tlv);
+                    emit(rssi, addr, tlv);
                 }
                 b += tl;
             }

@@ -1403,7 +1403,7 @@ public sealed class L2capMitm : IHciMitm
         public readonly List<string> Logs = new List<string>();
         public int Incoming, Status, Ble;
         public void AapFrame(byte[] aap) { Frames.Add(aap); }
-        public void BleProximity(int rssi, byte[] appleMfgData) { Ble++; }
+        public void BleProximity(int rssi, ulong address, byte[] appleMfgData) { Ble++; }
         public void IncomingAcl() { Incoming++; }
         public void StatusChanged() { Status++; }
         public void Log(string line) { Logs.Add(line); }
@@ -2093,7 +2093,7 @@ public sealed class L2capMitm : IHciMitm
         public L2capMitm M;
         public int SeenHandle = -1;
         public void AapFrame(byte[] aap) { }
-        public void BleProximity(int rssi, byte[] appleMfgData) { }
+        public void BleProximity(int rssi, ulong address, byte[] appleMfgData) { }
         public void IncomingAcl() { }
         public void StatusChanged() { SeenHandle = M.AclHandle; M.QueueAapPayload(B(1)); }
         public void Log(string line) { }

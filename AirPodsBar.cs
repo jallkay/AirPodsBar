@@ -382,7 +382,7 @@ partial class App
     readonly Dictionary<ulong, string> diagLast = new Dictionary<ulong, string>();
     string traySig; DateTime started = DateTime.MinValue;
     bool replay; System.Text.StringBuilder replayOut = new System.Text.StringBuilder();
-    uint devNode; string devName = "AirPods";
+    volatile uint devNode; string devName = "AirPods"; DateTime rebindChecked = DateTime.MinValue;
     bool wasConnected, yielded, pinned, unsolicited, busyAct; volatile bool holding;
     DateTime audioReadyAt = DateTime.MinValue;
     DateTime? soundSince; DateTime lastSound = DateTime.Now, lastAction = DateTime.MinValue, connectedAt = DateTime.MinValue, lastLidPopup = DateTime.MinValue;
@@ -649,37 +649,7 @@ partial class App
 
         BuildTray();
 
-        watcher = new global::Windows.Devices.Bluetooth.Advertisement.BluetoothLEAdvertisementWatcher();
-        watcher.ScanningMode = global::Windows.Devices.Bluetooth.Advertisement.BluetoothLEScanningMode.Active;
-        // Let Windows drop everything except Apple "proximity pairing" adverts before they reach .NET:
-        // a busy room delivers ~50 adverts/s and marshalling each one costs real CPU.
-        var dw = new global::Windows.Storage.Streams.DataWriter();
-        dw.WriteByte(0x07); dw.WriteByte(0x19);
-        watcher.AdvertisementFilter.Advertisement.ManufacturerData.Add(
-            new global::Windows.Devices.Bluetooth.Advertisement.BluetoothLEManufacturerData(0x004C, dw.DetachBuffer()));
-        watcher.Received += (s, e) =>
-        {
-            foreach (var md in e.Advertisement.ManufacturerData)
-            {
-                if (md.CompanyId != 0x004C) continue;
-                var b = new byte[md.Data.Length];
-                global::Windows.Storage.Streams.DataReader.FromBuffer(md.Data).ReadBytes(b);
-                var st = PodState.Parse(b, model, e.RawSignalStrengthInDBm, e.BluetoothAddress);
-                if (st != null) ui.BeginInvoke(new Action(() => OnAdvert(st)));
-            }
-        };
-        watcher.Stopped += (s, e) => ui.BeginInvoke(new Action(() =>
-        {
-            Log("BLE watcher stopped (" + e.Error + "), retrying");
-            var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
-            t.Tick += delegate
-            {
-                try { watcher.Start(); t.Stop(); }
-                catch (Exception ex) { Log("BLE restart failed: " + ex.Message + "; retrying in 3 s"); }
-            };
-            t.Start();
-        }));
-        try { watcher.Start(); } catch (Exception ex) { Log("BLE start failed: " + ex.Message); }
+        StartWatcher();
         foreach (var verb in new[] { "connect", "disconnect", "toggle", "anc", "transparency", "adaptive", "off" })
         {
             string v = verb;
@@ -704,6 +674,11 @@ partial class App
                 catch (Exception ex) { Log("sense: " + ex.Message); }
                 try { string any; micCallApp = MicUse.CallAppInUse(out any); } catch { }
                 try { var ep0 = earPaused; if (ep0 != null) MediaCtl.DropUserChanged(ep0); var hp0 = handoffPaused; if (hp0 != null) MediaCtl.DropUserChanged(hp0); } catch { }
+                if ((DateTime.Now - rebindChecked).TotalSeconds > 4)
+                {
+                    rebindChecked = DateTime.Now;
+                    try { CheckRebind(); } catch (Exception ex) { Log("rebind: " + ex.Message); }
+                }
                 if ((DateTime.Now - hfPolled).TotalSeconds > 2)
                 {
                     hfPolled = DateTime.Now;
@@ -717,6 +692,32 @@ partial class App
         sense.SetApartmentState(System.Threading.ApartmentState.MTA);
         sense.Start();
         RefreshTray();
+    }
+
+    // ---- the Bluetooth adapter can change under us (the AirPodsHci proxy swaps the physical adapter for a
+    // virtual one and back; a dock or dongle can do the same). Each adapter gives the AirPods their own device
+    // entries, so the device node, its container and this PC's address are looked up again whenever the
+    // AirPods' present device entry or the radio's address changes. Runs on the sense thread.
+    string radioSeen;
+    void CheckRebind()
+    {
+        if (mac == "") return;
+        uint now = Native.FindDevNode(mac);
+        string n; string addr = Radio.Address(out n);
+        bool devChanged = now != 0 && now != devNode;
+        bool radioChanged = addr != null && addr != radioSeen && radioSeen != null;
+        if (addr != null) radioSeen = addr;
+        if (!devChanged && !radioChanged && !(addr != null && selfMac == null)) return;
+        Guid c = now != 0 ? Native.ContainerId(now) : container;
+        var f = Native.FindBtFilters(mac, c);
+        ui.BeginInvoke(new Action(() =>
+        {
+            devNode = now != 0 ? now : devNode; container = c;
+            if (addr != null) selfMac = addr;
+            Log("Bluetooth adapter changed: AirPods re-found (devnode=" + devNode + ", audio filters " + (f.Count == 0 ? "NOT FOUND" : "found") +
+                ", this PC's address " + (selfMac == null ? "unknown" : "known") + ")");
+            RefreshTray(); if (popup.IsVisible) RenderPopup();
+        }));
     }
 
     // ---- adverts: follow *your* AirPods and turn changes into events
@@ -1280,6 +1281,58 @@ partial class App
         RenderPopup(); popup.ShowNear(true);
     }
 
+    // Windows' BLE scanner. When the radio goes away and comes back (the AirPodsBar service moving the adapter,
+    // sleep, driver updates) the old watcher object can't scan again, so each restart makes a new one.
+    int watcherFails; DateTime watcherLogAt = DateTime.MinValue; string watcherLastErr;
+    void StartWatcher()
+    {
+        var w = new global::Windows.Devices.Bluetooth.Advertisement.BluetoothLEAdvertisementWatcher();
+        w.ScanningMode = global::Windows.Devices.Bluetooth.Advertisement.BluetoothLEScanningMode.Active;
+        // Let Windows drop everything except Apple "proximity pairing" adverts before they reach .NET:
+        // a busy room delivers ~50 adverts/s and marshalling each one costs real CPU.
+        var dw = new global::Windows.Storage.Streams.DataWriter();
+        dw.WriteByte(0x07); dw.WriteByte(0x19);
+        w.AdvertisementFilter.Advertisement.ManufacturerData.Add(
+            new global::Windows.Devices.Bluetooth.Advertisement.BluetoothLEManufacturerData(0x004C, dw.DetachBuffer()));
+        w.Received += (s, e) =>
+        {
+            watcherFails = 0;
+            if ((DateTime.Now - pipeBleAt).TotalSeconds < 5) return;      // the AirPodsBar service is delivering these
+            foreach (var md in e.Advertisement.ManufacturerData)
+            {
+                if (md.CompanyId != 0x004C) continue;
+                var b = new byte[md.Data.Length];
+                global::Windows.Storage.Streams.DataReader.FromBuffer(md.Data).ReadBytes(b);
+                var st = PodState.Parse(b, model, e.RawSignalStrengthInDBm, e.BluetoothAddress);
+                if (st != null) ui.BeginInvoke(new Action(() => OnAdvert(st)));
+            }
+        };
+        w.Stopped += (s, e) => ui.BeginInvoke(new Action(() =>
+        {
+            if (w != watcher) return;             // an old one
+            if (quitting) return;
+            watcherFails++;
+            string err = e.Error.ToString();
+            if (err != watcherLastErr || (DateTime.Now - watcherLogAt).TotalMinutes >= 5)
+            { Log("BLE watcher stopped (" + err + "), restarting"); watcherLastErr = err; watcherLogAt = DateTime.Now; }
+            // 3 s, then back off to 30 s while the radio stays unavailable
+            double wait = Math.Min(30, 3 * Math.Max(1, watcherFails - 2));
+            var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(wait) };
+            t.Tick += delegate { t.Stop(); if (w == watcher) StartWatcher(); };
+            t.Start();
+        }));
+        watcher = w;
+        try { w.Start(); }
+        catch (Exception ex)
+        {
+            Log("BLE start failed: " + ex.Message + "; retrying in 10 s");
+            var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
+            t.Tick += delegate { t.Stop(); if (w == watcher) StartWatcher(); };
+            t.Start();
+        }
+    }
+    bool quitting;
+
     void Act(bool connect, string why)
     {
         if (busyAct) return;
@@ -1444,7 +1497,7 @@ partial class App
         menu.Items.Add(trayItem);
         menu.Items.Add("Open log", null, (s, e) => System.Diagnostics.Process.Start(System.IO.Path.Combine(dir, "airpodsbar.log")));
         menu.Items.Add(new WF.ToolStripSeparator());
-        menu.Items.Add("Quit", null, (s, e) => { tray.Visible = false; try { watcher.Stop(); } catch { } Application.Current.Shutdown(); });
+        menu.Items.Add("Quit", null, (s, e) => { quitting = true; tray.Visible = false; try { watcher.Stop(); } catch { } Application.Current.Shutdown(); });
         menu.Opening += (s, e) => { autoItem.Checked = auto; earItem.Checked = earPause; };
         tray.ContextMenuStrip = menu;
         tray.MouseClick += (s, e) =>

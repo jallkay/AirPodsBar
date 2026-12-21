@@ -40,6 +40,7 @@ public sealed class BtAdapter
     public bool Started;
     public bool HasProblem;
     public uint Problem;
+    public bool NeedRestart;      // DN_NEED_RESTART: a new driver is installed but the old one is still loaded (open handles)
     public bool Virtual;          // a usbip-win2 (or other software) USB device, not the real radio
     public bool IsRadio;          // compatible ID USB\Class_E0&SubClass_01&Prot_01
     public bool IsInterface;      // &MI_xx: one function of a composite device (not supported)
@@ -643,7 +644,9 @@ public static class DriverSwap
         if (a.Virtual || a.IsInterface) throw new InvalidOperationException("Refusing to take a virtual or composite-function device");
         if (a.HasNoDriver) throw new InvalidOperationException("The adapter has no driver; run --restore-bluetooth first");
 
-        // 0. Read-only preflight: winusb.inf must offer the node we will install. Nothing changed yet.
+        // 0. Read-only preflight: no classic HID device Windows could unpair (unless allowed), and winusb.inf must
+        //    offer the node we will install. Nothing changed yet.
+        Pairings.Preflight();
         List<string> nodes = ProbeWinUsbNodes(a);
         if (!nodes.Any(n => n.StartsWith(@"USB\MS_COMP_VMREDIR ", StringComparison.OrdinalIgnoreCase)
                          || n.StartsWith(@"USB\MS_COMP_WINUSB ", StringComparison.OrdinalIgnoreCase)))
@@ -661,19 +664,29 @@ public static class DriverSwap
         // 2. Durable backup + strike BEFORE touching the driver.
         RecordStrikeOrTrip(a);
         HciLog.Info("[driver] saved original driver: service=" + a.Service + " inf=" + a.Inf + " (" + a.Provider + " " + a.DriverVersion + ")");
+        Pairings.Snapshot();
 
         try
         {
             // 3. NULL driver clears the Bluetooth setup class so the cross-class WinUSB node can be bound.
             HciLog.Info("[driver] installing NULL driver on " + a.InstanceId);
             if (InstallNullDriver(a.InstanceId))
-                throw new InvalidOperationException("Windows asked for a restart while unloading the Bluetooth driver (something still had it open)");
+            {
+                // Something (an app's Bluetooth handle, the audio service ...) keeps the old driver loaded, so Windows
+                // wants a restart. Instead, re-plug the adapter's USB port in software: every handle gets a surprise
+                // removal, and the adapter comes back with no driver, ready for WinUSB.
+                HciLog.Info("[driver] Bluetooth driver still in use; re-plugging the adapter's USB port so Windows releases it");
+                ReplugAndWait(a.InstanceId, delegate(BtAdapter c) { return c.HasNoDriver && !c.NeedRestart; }, "come back without its driver");
+            }
             Thread.Sleep(500);
 
             // 4. Inbox winusb.inf, USB\MS_COMP_VMREDIR (falls back to USB\MS_COMP_WINUSB).
             HciLog.Info("[driver] installing inbox winusb.inf (USB\\MS_COMP_VMREDIR)");
             if (InstallFromInf(a.InstanceId, WinUsbInfPath, true, new[] { @"USB\MS_COMP_VMREDIR", @"USB\MS_COMP_WINUSB" }, null))
-                throw new InvalidOperationException("Windows asked for a restart while binding WinUSB");
+            {
+                HciLog.Info("[driver] WinUSB installed but not started (adapter in use); re-plugging the USB port");
+                ReplugAndWait(a.InstanceId, delegate(BtAdapter c) { return c.IsWinUsb && c.Started && !c.NeedRestart; }, "start on WinUSB");
+            }
 
             // 5. Verify.
             BtAdapter now = WaitForWinUsb(a.InstanceId, 10000);
@@ -696,6 +709,25 @@ public static class DriverSwap
             }
             throw new InvalidOperationException("WinUSB takeover failed (" + e.Message + "); " + rb);
         }
+    }
+
+    delegate bool AdapterTest(BtAdapter a);
+
+    // Software re-plug of the adapter's hub port, then waits (max 20 s) for the adapter to pass the test.
+    static void ReplugAndWait(string instanceId, AdapterTest ok, string what)
+    {
+        string err;
+        if (!UsbPort.Cycle(instanceId, out err))
+            throw new InvalidOperationException("Windows wanted a restart and re-plugging the USB port failed (" + err + ")");
+        var sw = Stopwatch.StartNew();
+        BtAdapter c = null;
+        while (sw.ElapsedMilliseconds < 20000)
+        {
+            Thread.Sleep(400);
+            c = ReadAdapter(instanceId);
+            if (c != null && ok(c)) { HciLog.Info("[driver] re-plugged: " + c); return; }
+        }
+        throw new InvalidOperationException("after re-plugging, the adapter did not " + what + " (" + (c == null ? "absent" : c.ToString()) + ")");
     }
 
     // ---------------------------------------------------------------- restore
@@ -724,6 +756,7 @@ public static class DriverSwap
         HciLog.Info("[restore] restoring " + id + " to " + want + " / " + b.OriginalInf + " (now: " + cur + ")");
         DetachAndStopRetries(id);
         Thread.Sleep(300);
+        try { Pairings.RestoreRemovedDuringSession(); } catch (Exception e) { HciLog.Info("[pairings] restore failed: " + e.Message); }
         var errors = new List<string>();
         BtAdapter ok;
 
@@ -771,6 +804,15 @@ public static class DriverSwap
             bool reboot = step();
             BtAdapter a = WaitForService(id, want, 12000);
             if (a != null) return a;
+            BtAdapter pending = ReadAdapter(id);
+            if (reboot || (pending != null && pending.NeedRestart))
+            {
+                // installed but the old driver is still loaded: re-plug instead of asking for a restart
+                string err;
+                HciLog.Info("[restore] " + name + " needs the adapter released; re-plugging its USB port");
+                if (UsbPort.Cycle(id, out err)) { a = WaitForService(id, want, 20000); if (a != null) return a; }
+                else HciLog.Info("[restore] re-plug failed: " + err);
+            }
             BtAdapter cur = ReadAdapter(id);
             errors.Add(name + ": " + (reboot ? "Windows asked for a restart; " : "") + "now " + (cur == null ? "absent" : cur.ToString()));
         }
@@ -781,11 +823,77 @@ public static class DriverSwap
 
     static string Restored(BtAdapter a, DriverBackup b)
     {
+        try { CleanAndReplug(a.InstanceId, b.WantService, false); }
+        catch (Exception e) { HciLog.Info("[restore] cleanup after restore: " + e.Message); }
+        RefreshBluetoothService("adapter restored");
         string msg = "Restored native Bluetooth driver for " + a.FriendlyName + " (" + a.Service + ", " + a.Inf + ")";
         if (b.OriginalInf.Length > 0 && !a.Inf.Equals(b.OriginalInf, StringComparison.OrdinalIgnoreCase))
             msg += "; note: original INF was " + b.OriginalInf;
         HciLog.Info("[restore] " + msg);
         return msg;
+    }
+
+    // winusb.inf's USB\MS_COMP_VMREDIR section leaves two settings on the device that outlive the driver:
+    //   Security "D:P(A;;GA;;;BA)(A;;GA;;;SY)"  - only Administrators/SYSTEM may open it, so after the native
+    //       driver is back, apps running as the user can't see the Bluetooth radio (Radios API: "Disabled");
+    //   Device Parameters\DeviceInterfaceGUIDs {92EC86E3-...}.
+    // Both are removed, then the port is re-plugged: the USB device object keeps the old security until it is
+    // created again, which only a (software) re-plug does.
+    public const string WinUsbVmRedirSecurity = "D:P(A;;GA;;;BA)(A;;GA;;;SY)";
+    public static string CleanAndReplug(string id, string want, bool always)
+    {
+        var done = new List<string>();
+        string sds = DevProps.GetSecuritySds(id);
+        if (sds != null && sds.Replace(" ", "").Equals(WinUsbVmRedirSecurity, StringComparison.OrdinalIgnoreCase))
+        {
+            string r = DevProps.ClearSecurity(id);
+            done.Add("removed WinUSB's admin-only device security (" + r + ")");
+        }
+        using (RegistryKey dp = Registry.LocalMachine.OpenSubKey(@"SYSTEM\CurrentControlSet\Enum\" + id + @"\Device Parameters", true))
+        {
+            var g = dp == null ? null : dp.GetValue("DeviceInterfaceGUIDs") as string[];
+            if (g != null && g.Any(x => x.IndexOf("92EC86E3", StringComparison.OrdinalIgnoreCase) >= 0))
+            { dp.DeleteValue("DeviceInterfaceGUIDs", false); done.Add("removed WinUSB's interface GUID"); }
+        }
+        if (done.Count == 0 && !always) return "no WinUSB leftovers";
+        string err;
+        if (!UsbPort.Cycle(id, out err)) { done.Add("re-plug failed: " + err); }
+        else
+        {
+            BtAdapter ok = WaitForService(id, want, 20000);
+            done.Add(ok != null ? "re-plugged, adapter back on " + ok.Service : "re-plugged, but the adapter has not started yet");
+        }
+        string msg = string.Join("; ", done);
+        HciLog.Info("[restore] " + msg);
+        return msg;
+    }
+
+    // The Bluetooth Support Service (bthserv, LocalService) learns the radio once. If it last looked while the
+    // adapter was unusable to it (gone, on WinUSB, or still carrying WinUSB's admin-only security), Windows'
+    // own LE scanning and the Radios API stay broken ("Aborted" / "Disabled") until it is restarted. So it is
+    // restarted after every adapter change, along with the dependent services that were running.
+    public static void RefreshBluetoothService(string why)
+    {
+        try
+        {
+            using (var sc = new System.ServiceProcess.ServiceController("bthserv"))
+            {
+                var deps = sc.DependentServices.Where(d => d.Status == System.ServiceProcess.ServiceControllerStatus.Running)
+                             .Select(d => d.ServiceName).ToList();
+                if (sc.Status != System.ServiceProcess.ServiceControllerStatus.Stopped)
+                {
+                    sc.Stop();
+                    sc.WaitForStatus(System.ServiceProcess.ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(20));
+                }
+                sc.Start();
+                sc.WaitForStatus(System.ServiceProcess.ServiceControllerStatus.Running, TimeSpan.FromSeconds(20));
+                foreach (string d in deps)
+                    try { using (var dc = new System.ServiceProcess.ServiceController(d)) if (dc.Status == System.ServiceProcess.ServiceControllerStatus.Stopped) dc.Start(); }
+                    catch (Exception e) { HciLog.Info("[bthserv] could not restart " + d + ": " + e.Message); }
+                HciLog.Info("[bthserv] restarted (" + why + ")" + (deps.Count > 0 ? ", with " + string.Join(", ", deps) : ""));
+            }
+        }
+        catch (Exception e) { HciLog.Info("[bthserv] restart failed (" + why + "): " + e.Message); }
     }
 
     static string OriginalInfPath(string inf)
@@ -1479,6 +1587,7 @@ static class DsNative
             a.Started = (st & DN_STARTED) != 0;
             a.HasProblem = (st & DN_HAS_PROBLEM) != 0;
             a.Problem = pr;
+            a.NeedRestart = (st & 0x00000100) != 0;
         }
         string chain;
         a.Virtual = IsVirtual(a.DevInst, out chain);
@@ -1519,5 +1628,105 @@ static class DsNative
             Marshal.FreeHGlobal(detail);
         }
         return res;
+    }
+}
+
+
+// Software re-plug of one USB device: IOCTL_USB_HUB_CYCLE_PORT on its parent hub. Windows surprise-removes the
+// device (every open handle is invalidated) and enumerates it again, as if it had been unplugged and plugged in.
+static class UsbPort
+{
+    static readonly Guid HubInterface = new Guid("f18a0e88-c30c-11d0-8815-00a0c906bed8");   // GUID_DEVINTERFACE_USB_HUB
+    const uint IOCTL_USB_HUB_CYCLE_PORT = 0x00220444;
+    const uint CM_DRP_ADDRESS = 0x1D;
+
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)] static extern int CM_Locate_DevNodeW(out uint inst, string id, uint flags);
+    [DllImport("cfgmgr32.dll")] static extern int CM_Get_Parent(out uint parent, uint inst, uint flags);
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)] static extern int CM_Get_Device_IDW(uint inst, char[] buf, int len, uint flags);
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)] static extern int CM_Get_DevNode_Registry_PropertyW(uint inst, uint prop, out uint type, ref uint buf, ref uint len, uint flags);
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)] static extern int CM_Get_Device_Interface_List_SizeW(out uint len, ref Guid cls, string devid, uint flags);
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)] static extern int CM_Get_Device_Interface_ListW(ref Guid cls, string devid, char[] buf, uint len, uint flags);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern IntPtr CreateFileW(string name, uint access, uint share, IntPtr sa, uint disp, uint flags, IntPtr tmpl);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool DeviceIoControl(IntPtr h, uint code, uint[] inBuf, int inLen, uint[] outBuf, int outLen, out int ret, IntPtr ov);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+
+    public static bool Cycle(string instanceId, out string error)
+    {
+        error = null;
+        uint dev, hub;
+        if (instanceId.IndexOf("&MI_", StringComparison.OrdinalIgnoreCase) >= 0) { error = "composite device function"; return false; }
+        if (CM_Locate_DevNodeW(out dev, instanceId, 0) != 0) { error = "adapter not present"; return false; }
+        if (CM_Get_Parent(out hub, dev, 0) != 0) { error = "no parent hub"; return false; }
+        uint port = 0, len = 4, type;
+        if (CM_Get_DevNode_Registry_PropertyW(dev, CM_DRP_ADDRESS, out type, ref port, ref len, 0) != 0 || port == 0) { error = "hub port unknown"; return false; }
+        var idb = new char[400];
+        if (CM_Get_Device_IDW(hub, idb, idb.Length, 0) != 0) { error = "hub id unknown"; return false; }
+        string hubId = new string(idb).TrimEnd('\0');
+        if (!hubId.StartsWith("USB\\", StringComparison.OrdinalIgnoreCase)) { error = "parent is not a USB hub (" + hubId + ")"; return false; }
+        Guid g = HubInterface; uint n;
+        if (CM_Get_Device_Interface_List_SizeW(out n, ref g, hubId, 0) != 0 || n < 2) { error = "hub interface not found"; return false; }
+        var buf = new char[n];
+        if (CM_Get_Device_Interface_ListW(ref g, hubId, buf, n, 0) != 0) { error = "hub interface list failed"; return false; }
+        foreach (string path in new string(buf).Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            IntPtr h = CreateFileW(path, 0x40000000 /* GENERIC_WRITE */, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+            if (h == new IntPtr(-1)) { error = "open hub: Win32 " + Marshal.GetLastWin32Error(); continue; }
+            try
+            {
+                var io = new uint[] { port, 0 };   // USB_CYCLE_PORT_PARAMS { ConnectionIndex, StatusReturned }
+                int ret;
+                bool ok = DeviceIoControl(h, IOCTL_USB_HUB_CYCLE_PORT, io, 8, io, 8, out ret, IntPtr.Zero);
+                HciLog.Info("[driver] cycle port " + port + " on " + hubId + ": " + (ok ? "ok" : "Win32 " + Marshal.GetLastWin32Error()));
+                if (ok) { error = null; return true; }
+                error = "cycle port: Win32 " + Marshal.GetLastWin32Error();
+            }
+            finally { CloseHandle(h); }
+        }
+        return false;
+    }
+}
+
+
+// Device security property (SPDRP_SECURITY_SDS) via SetupAPI.
+static class DevProps
+{
+    [StructLayout(LayoutKind.Sequential)] struct SP_DEVINFO_DATA { public uint cbSize; public Guid ClassGuid; public uint DevInst; public IntPtr Reserved; }
+    [DllImport("setupapi.dll", SetLastError = true)] static extern IntPtr SetupDiCreateDeviceInfoList(IntPtr g, IntPtr h);
+    [DllImport("setupapi.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool SetupDiOpenDeviceInfoW(IntPtr set, string id, IntPtr h, uint f, ref SP_DEVINFO_DATA d);
+    [DllImport("setupapi.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool SetupDiGetDeviceRegistryPropertyW(IntPtr set, ref SP_DEVINFO_DATA d, uint prop, out uint type, byte[] buf, uint size, out uint need);
+    [DllImport("setupapi.dll", SetLastError = true)] static extern bool SetupDiSetDeviceRegistryPropertyW(IntPtr set, ref SP_DEVINFO_DATA d, uint prop, byte[] buf, uint len);
+    [DllImport("setupapi.dll")] static extern bool SetupDiDestroyDeviceInfoList(IntPtr set);
+    const uint SPDRP_SECURITY_SDS = 0x18;
+
+    static T With<T>(string id, Func<IntPtr, SP_DEVINFO_DATA, T> f, T fail)
+    {
+        IntPtr set = SetupDiCreateDeviceInfoList(IntPtr.Zero, IntPtr.Zero);
+        if (set == new IntPtr(-1)) return fail;
+        try
+        {
+            var d = new SP_DEVINFO_DATA(); d.cbSize = (uint)Marshal.SizeOf(d);
+            if (!SetupDiOpenDeviceInfoW(set, id, IntPtr.Zero, 0, ref d)) return fail;
+            return f(set, d);
+        }
+        finally { SetupDiDestroyDeviceInfoList(set); }
+    }
+
+    public static string GetSecuritySds(string id)
+    {
+        return With(id, (set, d) =>
+        {
+            uint type, need; var buf = new byte[1024];
+            if (!SetupDiGetDeviceRegistryPropertyW(set, ref d, SPDRP_SECURITY_SDS, out type, buf, (uint)buf.Length, out need)) return null;
+            return Encoding.Unicode.GetString(buf, 0, (int)need).TrimEnd('\0');
+        }, null);
+    }
+
+    public static string ClearSecurity(string id)
+    {
+        return With(id, (set, d) =>
+            SetupDiSetDeviceRegistryPropertyW(set, ref d, SPDRP_SECURITY_SDS, null, 0) ? "ok" : "error " + Marshal.GetLastWin32Error(), "not found");
     }
 }
