@@ -378,6 +378,48 @@ public sealed class L2capMitm : IHciMitm
 
     // Softens Windows' 50-100% duty-cycle LE scan parameters (0x2041 / 0x200B) so the radio is
     // not starved during Classic audio. No-op in safe mode. Returns true if cmd was modified.
+    // ---- page throttle
+    // Behind the proxy, Windows sees a new adapter with fresh copies of every paired device and keeps paging
+    // the ones that are switched off, back to back (5.12 s per attempt). Paging takes the radio away from the
+    // AirPods' link: their replies stall for seconds, the controller stops taking ACL writes and Windows drops
+    // the connection. So a page to another device is made to fail at once (reserved Page_Scan_Repetition_Mode
+    // and Allow_Role_Switch: the controller answers Command Status 0x12, which Windows treats as a failed
+    // attempt) while the AirPods are connected or being paged, and when that device already failed to answer
+    // within the last minute. Every device still gets one real attempt a minute; devices that connect to the
+    // PC themselves are not affected.
+    readonly Dictionary<string, DateTime> pageFailedAt = new Dictionary<string, DateTime>();
+    readonly Dictionary<string, DateTime> pageThrottleLogged = new Dictionary<string, DateTime>();
+    DateTime airpodsPageAt = DateTime.MinValue;
+    public bool ThrottleOtherPages = true;
+
+    static string AddrKey(byte[] b, int off)
+    {
+        var sb = new StringBuilder(17);
+        for (int i = 5; i >= 0; i--) { sb.Append(b[off + i].ToString("X2")); if (i > 0) sb.Append(':'); }
+        return sb.ToString();
+    }
+
+    bool ThrottlePage(byte[] cmd, int p)
+    {
+        DateTime now = DateTime.UtcNow;
+        if (AddrMatches(cmd, p)) { airpodsPageAt = now; return false; }
+        if (!ThrottleOtherPages) return false;
+        string key = AddrKey(cmd, p);
+        DateTime f;
+        bool airpodsBusy = aclHandle >= 0 || (now - airpodsPageAt).TotalSeconds < 6;
+        bool recentFail = pageFailedAt.TryGetValue(key, out f) && (now - f).TotalSeconds < 60;
+        if (!airpodsBusy && !recentFail) return false;
+        cmd[p + 8] = 0xFF;    // Page_Scan_Repetition_Mode: reserved
+        cmd[p + 12] = 0xFF;   // Allow_Role_Switch: reserved
+        DateTime l;
+        if (!pageThrottleLogged.TryGetValue(key, out l) || (now - l).TotalSeconds > 60)
+        {
+            pageThrottleLogged[key] = now;
+            Log("page to " + key + " made to fail at once (" + (airpodsBusy ? "AirPods link busy" : "it did not answer within the last minute") + ")");
+        }
+        return true;
+    }
+
     public bool RewriteHciCommand(byte[] cmd)
     {
         Enter();
@@ -388,6 +430,8 @@ public sealed class L2capMitm : IHciMitm
             int plen = cmd[2];
             if (cmd.Length < 3 + plen) return false;
             const int p = 3; // params offset
+
+            if (opcode == 0x0405 && plen >= 13) return ThrottlePage(cmd, p);
 
             if (opcode == 0x2041 && plen >= 8)
             {
@@ -477,6 +521,7 @@ public sealed class L2capMitm : IHciMitm
                     int status = evt[p];
                     int handle = U16(evt, p + 1) & 0x0FFF;
                     int linkType = evt[p + 9];
+                    if (status == 0x04 && !AddrMatches(evt, p + 3)) pageFailedAt[AddrKey(evt, p + 3)] = DateTime.UtcNow;
                     if (status == 0 && linkType == 0x01)
                     {
                         if (AddrMatches(evt, p + 3))
@@ -1550,6 +1595,7 @@ public sealed class L2capMitm : IHciMitm
         string current = "";
         try
         {
+            current = "pages_to_other_devices_fail_fast_only_while_airpods_busy_or_after_a_timeout"; T_PageThrottle();
             current = "leaving_safe_mode_reopens_aap_only_on_a_live_encrypted_link"; T_LeavingSafeMode();
             current = "credits_follow_wire_order_even_if_aap_was_queued_first"; T_CreditsWireOrder();
             current = "completed_packets_preserve_interleaved_other_handles_and_windows_counts"; T_CompletedPacketsInterleaved();
@@ -1580,6 +1626,27 @@ public sealed class L2capMitm : IHciMitm
         catch (SelfTestFailure f) { return current + ": " + f.Message; }
         catch (Exception ex) { return current + ": unexpected " + ex.GetType().Name + ": " + ex.Message + "\n" + ex.StackTrace; }
         return "OK";
+    }
+
+    static void T_PageThrottle()
+    {
+        L2capMitm m = new L2capMitm(0, new FakeSink());
+        // Create_Connection: opcode 0x0405, plen 13, addr, packet type, PSRM, reserved, clock offset, ARS
+        Func<byte, byte[]> page = a => B(0x05, 0x04, 13, a, 2, 3, 4, 5, 6, 0x18, 0xCC, 1, 0, 0, 0, 1);
+        byte[] other = page(9);
+        Check(!m.RewriteHciCommand(other) && other[11] == 1, "idle: a page to another device goes through");
+        // ConnComplete page timeout (0x04) for that device
+        m.OnHciEvent(B(3, 11, 0x04, 0xFF, 0x0F, 9, 2, 3, 4, 5, 6, 1, 0));
+        other = page(9);
+        Check(m.RewriteHciCommand(other) && other[11] == 0xFF && other[15] == 0xFF, "after a timeout: fails at once");
+        byte[] third = page(7);
+        Check(!m.RewriteHciCommand(third), "a different device is still paged");
+        // AirPods (target 0) connected: every other page fails fast, AirPods pages are untouched
+        m.OnHciEvent(B(3, 11, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 0));
+        third = page(7);
+        Check(m.RewriteHciCommand(third), "AirPods connected: other page fails at once");
+        byte[] mine = page(0); mine[4] = 0; mine[5] = 0; mine[6] = 0; mine[7] = 0; mine[8] = 0;
+        Check(!m.RewriteHciCommand(mine), "AirPods page untouched");
     }
 
     static void T_LeavingSafeMode()

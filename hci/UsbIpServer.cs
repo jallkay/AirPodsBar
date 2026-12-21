@@ -1206,7 +1206,7 @@ public static class UsbIpServer
         else if (opcode == 0x2042 && plen > 0)
             ss.Log("[hci +" + Elapsed + "s] CMD LE_Set_Extended_Scan_Enable enable=" + cmd[3]);
         else if (opcode == 0x0405)
-            ss.Log("[hci +" + Elapsed + "s] CMD Create_Connection (Classic page)");
+            ss.Log("[hci +" + Elapsed + "s] CMD Create_Connection (Classic page)" + (plen >= 6 ? " to " + string.Format("{0:X2}:{1:X2}:{2:X2}:{3:X2}:{4:X2}:{5:X2}", cmd[8], cmd[7], cmd[6], cmd[5], cmd[4], cmd[3]) : ""));
         else if (opcode == 0x0409)
             ss.Log("[hci +" + Elapsed + "s] CMD Accept_Connection_Request");
         else if (opcode == 0x0406 && plen >= 3)
