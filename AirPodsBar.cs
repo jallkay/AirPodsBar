@@ -54,7 +54,11 @@ class PodState
         s.LeftSrc = leftIsBroadcaster;
         int curr = d[6] & 0xF, anot = d[6] >> 4;
         bool currChg = (d[7] & 0x10) != 0, anotChg = (d[7] & 0x20) != 0;
-        bool currEar = (d[5] & 0x02) != 0, anotEar = (d[5] & 0x08) != 0;
+        // Bit 0x40: the broadcasting bud is in the (open) case while the other is out. Its in-ear bits then
+        // describe the other bud first (0x02) and itself second (0x08) - read the other way round, one bud in
+        // an ear and one in the case flickers between "left in ear" and "right in ear".
+        bool fromCase = (d[5] & 0x40) != 0 && (d[5] & 0x04) == 0;
+        bool currEar = (d[5] & (fromCase ? 0x08 : 0x02)) != 0, anotEar = (d[5] & (fromCase ? 0x02 : 0x08)) != 0;
         s.L = Pct(leftIsBroadcaster ? curr : anot);
         s.R = Pct(leftIsBroadcaster ? anot : curr);
         s.Case = Pct(d[7] & 0xF);

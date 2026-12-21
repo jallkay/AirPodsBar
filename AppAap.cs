@@ -63,10 +63,15 @@ partial class App
         lastAapOpen = link.AapOpen;
         Log("AAP channel " + (link.AapOpen ? "open" : "closed"));
         if (!link.AapOpen) { aap.OwnsConnection = -1; greetedHosts.Clear(); }
-        else if (!keysRequested)
+        else
         {
-            keysRequested = true;
-            if (fpIrk == null) link.Send(AapPackets.RequestProximityKeys());
+            link.Send(AapPackets.RequestConnectedDevices());
+            if (!keysRequested)
+            {
+                keysRequested = true;
+                if (fpIrk == null) link.Send(AapPackets.RequestProximityKeys());
+            }
+            if (TakePending) { var w = pendingTakeWhy; System.Threading.Tasks.Task.Run(() => SendTakeSignals(w)); }
         }
         RefreshTray(); if (popup.IsVisible) RenderPopup();
     }
@@ -105,6 +110,8 @@ partial class App
                     link.Send(AapPackets.AddTiPi(h, selfMac, handoffName));
                     Log("greeted another host connected to the AirPods");
                 }
+                Log("hosts on the AirPods: " + aap.Connected.Count + (OtherHost() != null ? " (" + HostName(OtherHost()) + " too)" : ""));
+                if (TakePending || (DateTime.Now - takeSentAt).TotalSeconds < 30) SendTakeRelay();
                 break;
             case "ear":
                 OnAapEar(now);
@@ -150,9 +157,39 @@ partial class App
 
     // ---- taking and giving back in two-host mode
     // returns false if two-host mode isn't available (caller falls back to connect/disconnect)
+    // A connect pressed before the AAP channel exists (the AirPods are on the iPhone, so there is no link to the
+    // PC yet) goes through Windows' own connect; the Apple take-over messages are then sent as soon as the
+    // channel opens, and the relay to the iPhone once the AirPods have said which host it is.
+    DateTime pendingTakeAt = DateTime.MinValue; string pendingTakeWhy; string relayedTo; DateTime relayedAt = DateTime.MinValue;
+    bool TakePending { get { return (DateTime.Now - pendingTakeAt).TotalSeconds < 30; } }
+
+    void SendTakeSignals(string why)
+    {
+        if (link == null || !link.AapOpen) return;
+        link.Send(AapPackets.OwnsConnection(true));
+        SendTakeRelay();
+        Log("take-over sent to the AirPods (" + why + ")");
+    }
+
+    void SendTakeRelay()
+    {
+        string target = OtherHost();
+        if (target == null || selfMac == null) return;
+        if (target == relayedTo && (DateTime.Now - relayedAt).TotalSeconds < 20) return;
+        relayedTo = target; relayedAt = DateTime.Now;
+        link.Send(AapPackets.MediaInformation(target, selfMac, handoffName, false));
+        link.Send(AapPackets.ShowNearbyUI(target));
+        link.Send(AapPackets.HijackRequest(target));
+        Log("told " + HostName(target) + " the audio is moving to this PC");
+    }
+
     bool HandoffTake(string why)
     {
-        if (!TwoHost) return false;
+        if (!TwoHost)
+        {
+            if (link != null) { pendingTakeAt = DateTime.Now; pendingTakeWhy = why; }
+            return false;
+        }
         string target = OtherHost();
         takeSentAt = DateTime.Now;
         Log("taking the audio route (" + why + ")" + (target == null ? "" : " from " + HostName(target)));
@@ -169,12 +206,7 @@ partial class App
                 if (p.Count > 0) { resumeOnConnect = p; resumeSetAt = DateTime.Now; }
             }
             link.Send(AapPackets.OwnsConnection(true));
-            if (target != null && selfMac != null)
-            {
-                link.Send(AapPackets.MediaInformation(target, selfMac, handoffName, false));
-                link.Send(AapPackets.ShowNearbyUI(target));
-                link.Send(AapPackets.HijackRequest(target));
-            }
+            SendTakeRelay();
             // Windows' stereo link may have been dropped while the iPhone played: bring it back
             if (AudioRouting.FindA2dp(container) == null)
             {

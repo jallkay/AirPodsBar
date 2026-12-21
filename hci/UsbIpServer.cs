@@ -1123,6 +1123,37 @@ public static class UsbIpServer
             int handle = (ev[p + 1] | (ev[p + 2] << 8)) & 0x0FFF;
             ss.Log(string.Format("[hci +{0}s] EVT SyncConnComplete (SCO/eSCO) status=0x{1:X2} handle=0x{2:X4}", Elapsed, ev[p], handle));
         }
+        else
+        {
+            // Classic security and link events (rare: a few per connection).
+            string n = null;
+            switch (code)
+            {
+                case 0x06: n = "AuthComplete status=0x" + ev[p].ToString("X2"); break;
+                case 0x08: case 0x59: n = "EncryptionChange status=0x" + ev[p].ToString("X2") + (plen >= 4 ? " on=" + ev[p + 3] : ""); break;
+                case 0x30: n = "EncryptionKeyRefresh status=0x" + ev[p].ToString("X2"); break;
+                case 0x16: n = "PinCodeRequest"; break;
+                case 0x17: n = "LinkKeyRequest"; break;
+                case 0x18: n = "LinkKeyNotification" + (plen >= 23 ? " type=" + ev[p + 22] : ""); break;
+                case 0x31: n = "IoCapabilityRequest"; break;
+                case 0x32: n = "IoCapabilityResponse"; break;
+                case 0x33: n = "UserConfirmationRequest"; break;
+                case 0x36: n = "SimplePairingComplete status=0x" + ev[p].ToString("X2"); break;
+                case 0x12: n = "RoleChange status=0x" + ev[p].ToString("X2") + (plen >= 8 ? " role=" + ev[p + 7] : ""); break;
+                case 0x14: n = "ModeChange status=0x" + ev[p].ToString("X2") + (plen >= 4 ? " mode=" + ev[p + 3] : ""); break;
+                case 0x0F:
+                    if (plen >= 4 && ev[p] != 0) n = "CommandStatus status=0x" + ev[p].ToString("X2") + " opcode=0x" + (ev[p + 2] | (ev[p + 3] << 8)).ToString("X4");
+                    break;
+                case 0x0E:
+                    if (plen >= 4)
+                    {
+                        int op = ev[p + 1] | (ev[p + 2] << 8);
+                        if (op >> 10 == 1 && op != 0x0419) n = "CommandComplete opcode=0x" + op.ToString("X4") + " status=0x" + ev[p + 3].ToString("X2");
+                    }
+                    break;
+            }
+            if (n != null) ss.Log("[hci +" + Elapsed + "s] EVT " + n);
+        }
     }
 
     static void TraceHciCommand(Session ss, byte[] cmd)
@@ -1138,6 +1169,15 @@ public static class UsbIpServer
             ss.Log("[hci +" + Elapsed + "s] CMD Create_Connection (Classic page)");
         else if (opcode == 0x0409)
             ss.Log("[hci +" + Elapsed + "s] CMD Accept_Connection_Request");
+        else if (opcode == 0x0406 && plen >= 3)
+            ss.Log("[hci +" + Elapsed + "s] CMD Disconnect reason=0x" + cmd[5].ToString("X2"));
+        else if (opcode == 0x0411) ss.Log("[hci +" + Elapsed + "s] CMD Authentication_Requested");
+        else if (opcode == 0x0413) ss.Log("[hci +" + Elapsed + "s] CMD Set_Connection_Encryption");
+        else if (opcode == 0x040B) ss.Log("[hci +" + Elapsed + "s] CMD Link_Key_Request_Reply");
+        else if (opcode == 0x040C) ss.Log("[hci +" + Elapsed + "s] CMD Link_Key_Request_Negative_Reply");
+        else if (opcode == 0x042B) ss.Log("[hci +" + Elapsed + "s] CMD IO_Capability_Request_Reply");
+        else if (opcode == 0x042C) ss.Log("[hci +" + Elapsed + "s] CMD User_Confirmation_Request_Reply");
+        else if (opcode == 0x080B && plen >= 2) ss.Log("[hci +" + Elapsed + "s] CMD Role_Discovery/Switch");
     }
 
     // Builds a wire-valid USBIP_RET_SUBMIT rejection for an isochronous URB we cannot serve,

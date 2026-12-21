@@ -616,7 +616,7 @@ public sealed class L2capMitm : IHciMitm
     public MitmAclRxAction OnAclRx(byte[] acl)
     {
         Enter();
-        try { return HandleAclRx(acl); }
+        try { TraceSig("rx", acl); return HandleAclRx(acl); }
         catch (Exception ex)
         {
             LogException("OnAclRx", ex);
@@ -1004,7 +1004,7 @@ public sealed class L2capMitm : IHciMitm
     public bool BeginWindowsTx(byte[] acl)
     {
         Enter();
-        try { return BeginWindowsTxCore(acl); }
+        try { TraceSig("win", acl); return BeginWindowsTxCore(acl); }
         catch (Exception ex) { LogException("BeginWindowsTx", ex); lastTx = LastTxKind.Untracked; return true; }
         finally { Leave(); }
     }
@@ -1193,6 +1193,32 @@ public sealed class L2capMitm : IHciMitm
         byte f = nextSigId;
         nextSigId = nextSigId >= LastSigId ? FirstSigId : (byte)(nextSigId + 1);
         return f;
+    }
+
+    // L2CAP signalling on the AirPods' link (start fragments on CID 1): a few lines per connection, and the
+    // only way to see why a link that came up is dropped again.
+    void TraceSig(string dir, byte[] acl)
+    {
+        if (acl == null || acl.Length < 12 || aclHandle < 0) return;
+        int hf = U16(acl, 0);
+        if ((hf & 0x0FFF) != aclHandle || ((hf >> 12) & 3) != 2 || U16(acl, 6) != SigCid) return;
+        int o = 8, end = Math.Min(acl.Length, 8 + U16(acl, 4));
+        while (o + 4 <= end)
+        {
+            int code = acl[o], id = acl[o + 1], len = U16(acl, o + 2);
+            var sb = new StringBuilder("[sig " + dir + "] ");
+            string[] names = { "?", "CmdReject", "ConnReq", "ConnRsp", "ConfReq", "ConfRsp", "DiscReq", "DiscRsp", "EchoReq", "EchoRsp", "InfoReq", "InfoRsp" };
+            sb.Append(code < names.Length ? names[code] : "0x" + code.ToString("X2")).Append(" id=").Append(id);
+            int d = o + 4;
+            if (code == 0x02 && len >= 4 && d + 4 <= end) sb.AppendFormat(" psm=0x{0:X4} scid=0x{1:X4}", U16(acl, d), U16(acl, d + 2));
+            else if (code == 0x03 && len >= 8 && d + 8 <= end) sb.AppendFormat(" dcid=0x{0:X4} scid=0x{1:X4} result={2} status={3}", U16(acl, d), U16(acl, d + 2), U16(acl, d + 4), U16(acl, d + 6));
+            else if ((code == 0x04 || code == 0x05) && d + 2 <= end) sb.AppendFormat(" cid=0x{0:X4}", U16(acl, d)).Append(code == 0x05 && d + 6 <= end ? " result=" + U16(acl, d + 4) : "");
+            else if ((code == 0x06 || code == 0x07) && d + 4 <= end) sb.AppendFormat(" dcid=0x{0:X4} scid=0x{1:X4}", U16(acl, d), U16(acl, d + 2));
+            else if (code == 0x01 && d + 2 <= end) sb.Append(" reason=" + U16(acl, d));
+            else if ((code == 0x0A || code == 0x0B) && d + 2 <= end) sb.Append(" type=" + U16(acl, d));
+            Log(sb.ToString());
+            o += 4 + len;
+        }
     }
 
     void InitiateL2capAap(int handle)
