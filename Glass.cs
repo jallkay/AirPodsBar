@@ -86,6 +86,13 @@ class Tile
 class Popup : Window
 {
     public event Action PrimaryClicked, AutoClicked;
+    public event Action<int> ModeClicked;          // 1 off, 2 noise cancellation, 3 transparency, 4 adaptive
+
+    // noise control (only with the AAP service)
+    readonly Border modesBg = new Border();
+    readonly Border[] modeBtn = new Border[4];
+    readonly TextBlock[] modeTxt = new TextBlock[4];
+    bool modesOn; int modeShown = -1;
 
     const double GW = 388;   // card width (DIP)
     const double M = 36;     // transparent margin for the shadow
@@ -164,6 +171,22 @@ class Popup : Window
         Grid.SetColumn(left.Root, 0); Grid.SetColumn(right.Root, 1); Grid.SetColumn(caseT.Root, 2);
         row.Children.Add(left.Root); row.Children.Add(right.Root); row.Children.Add(caseT.Root);
         stack.Children.Add(row);
+        // noise control, like Control Centre's segmented picker
+        var mg = new Grid();
+        string[] labels = { "Off", "Noise Cancel", "Transparency", "Adaptive" };
+        for (int i = 0; i < 4; i++)
+        {
+            mg.ColumnDefinitions.Add(new ColumnDefinition());
+            int mode = i + 1;
+            var t = new TextBlock { Text = labels[i], FontSize = 11.5, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+            var b = new Border { Height = 26, CornerRadius = new CornerRadius(13), Cursor = Cursors.Hand, Child = t, Background = Brushes.Transparent };
+            b.MouseLeftButtonUp += delegate { if (ModeClicked != null) ModeClicked(mode); };
+            Grid.SetColumn(b, i); mg.Children.Add(b);
+            modeBtn[i] = b; modeTxt[i] = t;
+        }
+        modesBg.Child = mg; modesBg.CornerRadius = new CornerRadius(16); modesBg.Padding = new Thickness(3);
+        modesBg.Margin = new Thickness(0, 0, 0, 14); modesBg.Visibility = Visibility.Collapsed;
+        stack.Children.Add(modesBg);
         // button
         btn.Height = 40; btn.CornerRadius = new CornerRadius(20); btn.Cursor = Cursors.Hand; btn.BorderThickness = new Thickness(1);
         BuildIndicator();
@@ -388,7 +411,26 @@ class Popup : Window
             new GradientStop(Color.FromArgb(0x70, 255, 255, 255), 1) }, new Point(0, 0), new Point(1, 1));
     }
 
-    void ApplyTheme() { UpdateValues(); }
+    void ApplyTheme() { UpdateValues(); UpdateModes(); }
+
+    public void SetModes(bool show, int mode)
+    {
+        if (show == modesOn && mode == modeShown) return;
+        modesOn = show; modeShown = mode;
+        UpdateModes();
+    }
+    void UpdateModes()
+    {
+        modesBg.Visibility = modesOn ? Visibility.Visible : Visibility.Collapsed;
+        modesBg.Background = new SolidColorBrush(light ? Color.FromArgb(0x16, 0, 0, 0) : Color.FromArgb(0x1C, 255, 255, 255));
+        for (int i = 0; i < 4; i++)
+        {
+            bool on = modeShown == i + 1;
+            modeBtn[i].Background = on ? new SolidColorBrush(light ? Colors.White : Color.FromArgb(0x40, 255, 255, 255)) : (Brush)Brushes.Transparent;
+            modeTxt[i].Foreground = on ? Fg : Fg2;
+            modeTxt[i].FontWeight = on ? FontWeights.SemiBold : FontWeights.Normal;
+        }
+    }
 
     // ------------------------------------------------------------------ glass pipeline
     void KickGlass(bool sync)

@@ -1,0 +1,261 @@
+// AirPodsBar: the AAP side of the app (only active while the AirPodsHci service is running).
+//
+// With the service, this PC speaks Apple's AirPods protocol and, with Apple's vendor id in its Bluetooth
+// Device ID, the AirPods stay connected to the iPhone AND this PC at once ("two-host" mode, like a Mac).
+// Who plays is then decided by ownership messages instead of connecting and disconnecting:
+//   take      -> we claim ownership and ask the iPhone to let go: it shows "Moved to ..."
+//   iPhone    -> it claims ownership; we get OwnsConnection=0, pause and move Windows' output off the AirPods
+//   give back -> we release ownership; the iPhone takes over as soon as it plays
+// Without the service (or before the AirPods report ownership) everything works as before.
+using System;
+using System.Collections.Generic;
+using System.Threading.Tasks;
+using System.Windows.Media;
+
+partial class App
+{
+    AapLink link; readonly AapState aap = new AapState();
+    static readonly Dictionary<string, int> ModeVerbs = new Dictionary<string, int> { { "off", 1 }, { "anc", 2 }, { "transparency", 3 }, { "adaptive", 4 } };
+    string selfMac, selfName = "Mac", handoffName = "Mac";
+    readonly HashSet<string> greetedHosts = new HashSet<string>();
+    string prevDefault;                       // Windows' output before we moved it to the AirPods
+    DateTime takeSentAt = DateTime.MinValue, releaseSentAt = DateTime.MinValue;
+    bool keysRequested;
+
+    // AAP channel open and the AirPods have told us who owns the audio route.
+    bool TwoHost { get { return link != null && link.AapOpen && aap.OwnsConnection >= 0; } }
+    bool AapFresh { get { return link != null && link.AapOpen; } }
+
+    void StartAap()
+    {
+        string n; selfMac = Radio.Address(out n);
+        Log("this PC's Bluetooth address " + (selfMac == null ? "unknown" : "known") + "; AAP service pipe: " + AapLink.PipeName);
+        link = new AapLink();
+        link.Log += s => Log(s);
+        link.ServiceUp += up => ui.BeginInvoke(new Action(() =>
+        {
+            Log(up ? "AirPodsHci service connected" : "AirPodsHci service gone (BLE-only mode)");
+            if (!up) { aap.OwnsConnection = -1; keysRequested = false; }
+            RefreshTray(); if (popup.IsVisible) RenderPopup();
+        }));
+        link.Status += s => ui.BeginInvoke(new Action(() => OnLinkStatus()));
+        link.Frame += f => ui.BeginInvoke(new Action(() => { try { aap.Parse(f); } catch (Exception ex) { Log("aap parse: " + ex.Message); } }));
+        link.IncomingAcl += () => ui.BeginInvoke(new Action(() => Log("AirPods are connecting (ACL request)")));
+        aap.Changed += what => OnAap(what);
+        aap.RelayFromHost += (sender, giveUp) => Log("relay from " + HostName(sender) + ": " + (giveUp ? "wants the audio" : "show nearby UI"));
+        link.Start();
+    }
+
+    bool lastAapOpen;
+    void OnLinkStatus()
+    {
+        if (link.AapOpen == lastAapOpen) return;
+        lastAapOpen = link.AapOpen;
+        Log("AAP channel " + (link.AapOpen ? "open" : "closed"));
+        if (!link.AapOpen) { aap.OwnsConnection = -1; greetedHosts.Clear(); }
+        else if (!keysRequested)
+        {
+            keysRequested = true;
+            if (fpIrk == null) link.Send(AapPackets.RequestProximityKeys());
+        }
+        RefreshTray(); if (popup.IsVisible) RenderPopup();
+    }
+
+    string HostName(string m)
+    {
+        string k; if (m != null && aap.HostKind.TryGetValue(m, out k)) return "your " + k;
+        return "your iPhone";
+    }
+
+    // The other host to talk to: whoever is playing, else the first other connected device.
+    string OtherHost()
+    {
+        if (aap.AudioSourceMac != null && aap.AudioSourceType > 0 && aap.AudioSourceMac != selfMac) return aap.AudioSourceMac;
+        foreach (var h in aap.Connected) if (h != selfMac) return h;
+        return null;
+    }
+
+    void OnAap(string what)
+    {
+        var now = DateTime.Now;
+        switch (what)
+        {
+            case "owns":
+                Log("audio route: " + (aap.OwnsConnection == 1 ? "this PC" : "another device"));
+                if (aap.OwnsConnection == 1) OnRouteToPc();
+                else OnRouteAway();
+                break;
+            case "devices":
+                foreach (var h in aap.Connected)
+                {
+                    if (h == selfMac || selfMac == null || greetedHosts.Contains(h)) continue;
+                    greetedHosts.Add(h);
+                    // like a Mac does when another Apple device joins: say who we are (two-host mode)
+                    link.Send(AapPackets.MediaInformationNewDevice(h, selfMac, handoffName));
+                    link.Send(AapPackets.AddTiPi(h, selfMac, handoffName));
+                    Log("greeted another host connected to the AirPods");
+                }
+                break;
+            case "ear":
+                OnAapEar(now);
+                break;
+            case "battery":
+                RefreshTray(); if (popup.IsVisible) RenderPopup();
+                break;
+            case "mode":
+                if (popup.IsVisible) RenderPopup();
+                break;
+            case "keys":
+                if (aap.Irk != null && aap.EncKey != null) { fpIrk = aap.Irk; fpEnc = aap.EncKey; SaveSettings(); Log("proximity keys saved (exact identity + 1% battery from BLE)"); }
+                break;
+            case "conversation":
+                break;
+        }
+    }
+
+    // ---- ear detection from AAP (<50 ms, instead of the ~1 s BLE adverts)
+    int aapEarPrev = -1;
+    void OnAapEar(DateTime now)
+    {
+        int count = aap.InEarCount;
+        if (mine != null)
+        {
+            // keep the BLE state in step so the next advert doesn't fire the same event again
+            bool primaryLeft = mine.LeftSrc;
+            mine.LEar = (primaryLeft ? aap.Primary : aap.Secondary) == 0;
+            mine.REar = (primaryLeft ? aap.Secondary : aap.Primary) == 0;
+            int l = primaryLeft ? aap.Primary : aap.Secondary, r = primaryLeft ? aap.Secondary : aap.Primary;
+            mine.BothInCase = l == 2 && r == 2;
+        }
+        if (aapEarPrev >= 0 && count != aapEarPrev)
+        {
+            EarPause(aapEarPrev, count, now);
+            eventMsg = count > aapEarPrev ? (count == 2 ? "Both in ear" : "AirPod in ear") : (count == 0 ? "Both out of ear" : "AirPod out of ear");
+            eventUntil = now.AddSeconds(4.5);
+            Log("event (AAP): " + eventMsg);
+            RenderPopup(); popup.ShowNear(false, 4.5);
+        }
+        aapEarPrev = count;
+    }
+
+    // ---- taking and giving back in two-host mode
+    // returns false if two-host mode isn't available (caller falls back to connect/disconnect)
+    bool HandoffTake(string why)
+    {
+        if (!TwoHost) return false;
+        string target = OtherHost();
+        takeSentAt = DateTime.Now;
+        Log("taking the audio route (" + why + ")" + (target == null ? "" : " from " + HostName(target)));
+        Task.Run(() =>
+        {
+            if (why != "auto")
+            {
+                string n0; var p0 = MediaCtl.PausePlaying(out n0);
+                if (p0.Count > 0) Log("paused " + n0 + " while switching");
+            }
+            else if (resumeOnConnect == null)
+            {
+                string n; var p = MediaCtl.PausePlaying(out n);
+                if (p.Count > 0) { resumeOnConnect = p; resumeSetAt = DateTime.Now; }
+            }
+            link.Send(AapPackets.OwnsConnection(true));
+            if (target != null && selfMac != null)
+            {
+                link.Send(AapPackets.MediaInformation(target, selfMac, handoffName, false));
+                link.Send(AapPackets.ShowNearbyUI(target));
+                link.Send(AapPackets.HijackRequest(target));
+            }
+            // Windows' stereo link may have been dropped while the iPhone played: bring it back
+            if (AudioRouting.FindA2dp(container) == null)
+            {
+                BeginConnectMute();
+                Log("stereo link: " + Native.KsAll(Native.FindBtFilters(mac, container), true));
+            }
+        });
+        return true;
+    }
+
+    bool HandoffRelease()
+    {
+        if (!TwoHost) return false;
+        Log("giving the audio route back");
+        releaseSentAt = DateTime.Now;
+        Task.Run(() =>
+        {
+            Away("handing the AirPods back");
+            MoveOutputOffAirPods();
+            link.Send(AapPackets.OwnsConnection(false));
+        });
+        return true;
+    }
+
+    void OnRouteToPc()
+    {
+        Task.Run(() =>
+        {
+            string ep = AudioRouting.FindA2dp(container);
+            if (ep != null)
+            {
+                string cur = AudioRouting.DefaultRender();
+                if (cur != ep) { if (cur != null) prevDefault = cur; Log("sound output -> AirPods" + (AudioRouting.SetDefault(ep) ? "" : " FAILED")); }
+                EndConnectMute();
+            }
+            ui.BeginInvoke(new Action(() =>
+            {
+                if (popup.Phase == 1 && ep != null) SetConnPhase(2);
+                RefreshTray(); RenderPopup();
+            }));
+            var r = resumeOnConnect; resumeOnConnect = null;
+            if (ep != null && r != null && r.Count > 0 && (DateTime.Now - resumeSetAt).TotalSeconds < 40)
+            {
+                System.Threading.Thread.Sleep(600);
+                selfMediaUntil = DateTime.Now.AddSeconds(4);
+                MediaCtl.Resume(r); Log("resumed on AirPods");
+                System.Threading.Thread.Sleep(1500);
+                if (MediaCtl.ResumeIfStillPaused(r) > 0) Log("resumed again (AirPods paused it on connect)");
+            }
+        });
+    }
+
+    // The iPhone (or another Apple device) took the audio route.
+    void OnRouteAway()
+    {
+        if ((DateTime.Now - releaseSentAt).TotalSeconds < 5) { RefreshTray(); RenderPopup(); return; }   // our own release
+        eventMsg = "Moved to " + HostName(OtherHost()).Replace("your ", ""); eventUntil = DateTime.Now.AddSeconds(5);
+        Task.Run(() => { Away("AirPods moved to " + HostName(OtherHost())); MoveOutputOffAirPods(); });
+        if (popup.Phase == 1) SetConnPhase(0);
+        RefreshTray(); RenderPopup(); popup.ShowNear(false, 5);
+    }
+
+    // Windows keeps the AirPods' stereo output while the iPhone plays: move the default back to where it was,
+    // so nothing plays into AirPods that aren't listening. (Paused first by Away, so no speaker blast.)
+    void MoveOutputOffAirPods()
+    {
+        string ep = AudioRouting.FindA2dp(container);
+        if (ep == null || AudioRouting.DefaultRender() != ep) return;
+        string to = null;
+        if (prevDefault != null && prevDefault != ep && AudioRouting.ActiveRender().Contains(prevDefault)) to = prevDefault;
+        if (to == null) foreach (var id in AudioRouting.ActiveRender()) if (id != ep) { to = id; break; }
+        if (to != null) Log("sound output -> " + (to == prevDefault ? "previous device" : "speakers") + (AudioRouting.SetDefault(to) ? "" : " FAILED"));
+    }
+
+    // ---- noise control
+    public void SetListeningMode(int mode)
+    {
+        if (!AapFresh) return;
+        link.Send(AapPackets.ListeningMode(mode));
+        aap.ListeningMode = mode;
+        RenderPopup();
+    }
+
+    // AAP battery (1%) when it's recent, else the BLE values
+    PodState WithAapBattery(PodState s)
+    {
+        if (!AapFresh || (DateTime.Now - aap.BatteryAt).TotalMinutes > 10) return s;
+        var m = s != null ? s.Clone() : new PodState { At = DateTime.Now };
+        if (aap.L >= 0) { m.L = aap.L; m.LChg = aap.LChg; }
+        if (aap.R >= 0) { m.R = aap.R; m.RChg = aap.RChg; }
+        if (aap.Case >= 0) { m.Case = aap.Case; m.CaseChg = aap.CaseChg; }
+        return m;
+    }
+}

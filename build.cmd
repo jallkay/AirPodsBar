@@ -5,7 +5,7 @@ set F=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319
 set W=%WINDIR%\System32\WinMetadata
 "%F%\csc.exe" /nologo /nowarn:1701,1702,618 /target:winexe /platform:x64 /optimize /out:AirPodsBar.exe ^
  /r:"%F%\WPF\PresentationFramework.dll" /r:"%F%\WPF\PresentationCore.dll" /r:"%F%\WPF\WindowsBase.dll" /r:"%F%\System.Xaml.dll" ^
- /r:"%F%\System.Windows.Forms.dll" /r:"%F%\System.Drawing.dll" ^
+ /r:"%F%\System.Windows.Forms.dll" /r:"%F%\System.Drawing.dll" /r:"%F%\System.Security.dll" /r:"%F%\System.Core.dll" ^
  /r:"%W%\Windows.Foundation.winmd" /r:"%W%\Windows.Devices.winmd" /r:"%W%\Windows.Storage.winmd" /r:"%W%\Windows.Media.winmd" ^
  /r:"%F%\System.Runtime.WindowsRuntime.dll" /r:"%F%\System.Runtime.dll" /r:"%F%\System.Runtime.InteropServices.WindowsRuntime.dll" ^
- AirPodsBar.cs Glass.cs Audio.cs
+ AirPodsBar.cs AppAap.cs Aap.cs Glass.cs Audio.cs
