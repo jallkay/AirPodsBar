@@ -207,6 +207,7 @@ class Popup : Window
 
     public void ShowNear(bool byUser, double seconds)
     {
+        if (!byUser && !IsVisible && FullScreenBusy()) return;
         if (byUser) userOpened = true;
         bool wasHidden = !IsVisible || hiding || Opacity < 0.05;
         hiding = false;
@@ -228,6 +229,21 @@ class Popup : Window
         }
         glassTimer.Start();
         hideTimer.Stop(); hideTimer.Interval = TimeSpan.FromSeconds(seconds); hideTimer.Start();
+    }
+
+    public void HideIn(double seconds)
+    {
+        if (!IsVisible || hiding) return;
+        hideTimer.Stop(); hideTimer.Interval = TimeSpan.FromSeconds(seconds); hideTimer.Start();
+    }
+
+    // Full-screen game, video or presentation in front: don't pop up on our own (Windows' own
+    // "busy" state, the same one that holds back notifications).
+    [DllImport("shell32.dll")] static extern int SHQueryUserNotificationState(out int state);
+    public static bool FullScreenBusy()
+    {
+        int st; if (SHQueryUserNotificationState(out st) != 0) return false;
+        return st == 2 || st == 3 || st == 4;     // QUNS_BUSY, QUNS_RUNNING_D3D_FULL_SCREEN, QUNS_PRESENTATION_MODE
     }
 
     public void FadeOut()

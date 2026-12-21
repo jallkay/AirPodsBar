@@ -259,6 +259,35 @@ static class MediaCtl
         return r == "" ? "no media sessions" : r;
     }
 
+    // Resume only sessions that are still paused (if you've pressed play yourself, or closed it, skip).
+    public static int ResumeIfStillPaused(List<global::Windows.Media.Control.GlobalSystemMediaTransportControlsSession> list)
+    {
+        if (list == null) return 0;
+        int n = 0;
+        lock (list)
+            foreach (var s in list)
+            {
+                try
+                {
+                    if (s.GetPlaybackInfo().PlaybackStatus == global::Windows.Media.Control.GlobalSystemMediaTransportControlsSessionPlaybackStatus.Paused)
+                    { s.TryPlayAsync(); n++; }
+                }
+                catch { }
+            }
+        return n;
+    }
+
+    // You played something we paused (or it went away): it's yours now, so we won't resume it later.
+    public static void DropUserChanged(List<global::Windows.Media.Control.GlobalSystemMediaTransportControlsSession> list)
+    {
+        lock (list)
+            list.RemoveAll(s =>
+            {
+                try { return s.GetPlaybackInfo().PlaybackStatus != global::Windows.Media.Control.GlobalSystemMediaTransportControlsSessionPlaybackStatus.Paused; }
+                catch { return true; }
+            });
+    }
+
     public static bool AnythingPlaying()
     {
         var m = Mgr(); if (m == null) return false;

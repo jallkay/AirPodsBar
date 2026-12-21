@@ -9,6 +9,7 @@
 //         making sound from Core Audio session peak meters.
 // Acts:   KSPROPERTY_ONESHOT_RECONNECT / _DISCONNECT on the Windows A2DP driver.
 using System;
+using System.Text;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
@@ -33,17 +34,22 @@ class PodState
     public ulong Addr;
     public DateTime At;
     public string Raw;
-    public bool LeftSrc;                              // advert sent by the left bud
+    public bool LeftSrc;
+    // byte 10 (per LibrePods): what the AirPods' connection to their current source is doing
+    public int Conn = -1;
+    public bool OnCall { get { return Conn == 0x06 || Conn == 0x07 || Conn == 0x09; } }    // call, ringing, hanging up
+    public bool Music { get { return Conn == 0x05; } }
     public PodState Clone() { return (PodState)MemberwiseClone(); }
     public bool AnyInEar { get { return LEar || REar; } }
 
-    static int Pct(int v) { return v <= 10 ? v * 10 : -1; }
+    static int Pct(int v) { return v <= 10 ? v * 10 : v < 15 ? 100 : -1; }   // 0xF = unknown
 
     // Layout per AirPodsDesktop (SpriteOvO) AppleCP.h; index 0 = type byte 0x07.
     public static PodState Parse(byte[] d, int model, int rssi, ulong addr)
     {
         if (d.Length < 11 || d[0] != 0x07 || (d[3] | d[4] << 8) != model) return null;
-        var s = new PodState { Rssi = rssi, Addr = addr, At = DateTime.Now, Raw = BitConverter.ToString(d, 5, 5) };
+        var s = new PodState { Rssi = rssi, Addr = addr, At = DateTime.Now, Raw = BitConverter.ToString(d, 5, Math.Min(6, d.Length - 5)) };
+        if (d.Length > 10) s.Conn = d[10];
         bool leftIsBroadcaster = (d[5] & 0x20) != 0;
         s.LeftSrc = leftIsBroadcaster;
         int curr = d[6] & 0xF, anot = d[6] >> 4;
@@ -147,20 +153,53 @@ static class Native
     static extern bool DeviceIoControl(IntPtr h, uint code, ref KSPROPERTY inBuf, int inLen, IntPtr outBuf, int outLen, out int ret, IntPtr ov);
     [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
 
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)] static extern int CM_Get_Device_Interface_List_SizeW(out uint len, ref Guid cls, string devid, uint flags);
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)] static extern int CM_Get_Device_Interface_ListW(ref Guid cls, string devid, char[] buf, uint len, uint flags);
+    [DllImport("cfgmgr32.dll", CharSet = CharSet.Unicode)] static extern int CM_Get_Device_Interface_PropertyW(string iface, ref DEVPROPKEY key, out uint type, byte[] buf, ref uint size, uint flags);
+
+    // Every Bluetooth audio KS filter belonging to the AirPods: the stereo (A2DP) one and, when
+    // hands-free is on, the call (HFP) one. Found natively (no pnputil, works in any language),
+    // matched by device container so the HFP filter is found even though its path has no address.
+    public static List<string> FindBtFilters(string mac, Guid container)
+    {
+        var res = new List<string>();
+        var cls = new Guid("6994AD04-93EF-11D0-A3CC-00A0C9223196");          // KSCATEGORY_AUDIO
+        uint len; if (CM_Get_Device_Interface_List_SizeW(out len, ref cls, null, 0) != 0 || len < 2) return res;
+        var buf = new char[len];
+        if (CM_Get_Device_Interface_ListW(ref cls, null, buf, len, 0) != 0) return res;
+        foreach (var path in new string(buf).Split('\0'))
+        {
+            string low = path.ToLowerInvariant();
+            if (!(low.Contains("bthenum#") || low.Contains("bthhfenum#") || low.Contains("bthleenum#"))) continue;
+            bool mine = mac != "" && path.ToUpperInvariant().Contains(mac);
+            if (!mine && container != Guid.Empty)
+            {
+                var k = new DEVPROPKEY { fmtid = new Guid("78C34FC8-104A-4ACA-9EA4-524D52996E57"), pid = 256 };   // InstanceId
+                uint type, size = 1024; var b = new byte[1024];
+                if (CM_Get_Device_Interface_PropertyW(path, ref k, out type, b, ref size, 0) == 0)
+                {
+                    string inst = Encoding.Unicode.GetString(b, 0, (int)size).TrimEnd('\0');
+                    uint dn; if (CM_Locate_DevNodeW(out dn, inst, 0) == 0) mine = ContainerId(dn) == container;
+                }
+            }
+            if (!mine) continue;
+            if (low.Contains("bthenum#") && low.Contains("{0000110b-") && !low.EndsWith("\\src")) continue;   // A2DP: the SRC filter
+            res.Add(path);
+        }
+        return res;
+    }
     public static string FindA2dpFilter(string mac)
     {
-        var psi = new System.Diagnostics.ProcessStartInfo("pnputil", "/enum-interfaces /class {6994AD04-93EF-11D0-A3CC-00A0C9223196}")
-        { RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true };
-        var pr = System.Diagnostics.Process.Start(psi);
-        string all = pr.StandardOutput.ReadToEnd(); pr.WaitForExit();
-        foreach (var raw in all.Split('\n'))
-        {
-            string line = raw.Trim(); int at = line.IndexOf("\\\\?\\");
-            if (at < 0) continue;
-            string p = line.Substring(at);
-            if (p.ToUpperInvariant().Contains(mac) && p.ToLowerInvariant().Contains("{0000110b-") && p.EndsWith("\\SRC")) return p;
-        }
+        foreach (var p in FindBtFilters(mac, Guid.Empty)) if (p.ToLowerInvariant().Contains("{0000110b-")) return p;
         return null;
+    }
+    // Sends connect/disconnect to every filter; succeeds if any accepts.
+    public static string KsAll(List<string> paths, bool connect)
+    {
+        if (paths == null || paths.Count == 0) return "no Bluetooth audio filter";
+        int ok = 0; string last = "";
+        foreach (var p in paths) { string r = Ks(p, connect); if (r == "ok") ok++; else last = r; }
+        return ok > 0 ? "ok" + (paths.Count > 1 ? " (" + ok + "/" + paths.Count + " filters)" : "") : last;
     }
     public static string Ks(string path, bool connect)
     {
@@ -343,7 +382,7 @@ class App
     readonly Dictionary<ulong, string> diagLast = new Dictionary<ulong, string>();
     string traySig; DateTime started = DateTime.MinValue;
     bool replay; System.Text.StringBuilder replayOut = new System.Text.StringBuilder();
-    uint devNode; string a2dp; string devName = "AirPods";
+    uint devNode; string devName = "AirPods";
     bool wasConnected, yielded, pinned, unsolicited, busyAct; volatile bool holding;
     DateTime audioReadyAt = DateTime.MinValue;
     DateTime? soundSince; DateTime lastSound = DateTime.Now, lastAction = DateTime.MinValue, connectedAt = DateTime.MinValue, lastLidPopup = DateTime.MinValue;
@@ -360,12 +399,15 @@ class App
     string hfMode = "auto";
     volatile string micCallApp; volatile bool hfIsOn, hfKnown;
     DateTime? micSince; DateTime lastMicCall = DateTime.MinValue, hfActionAt = DateTime.MinValue;
-    bool hfBusy, hfAutoOn; string hfApp; DateTime hfPolled = DateTime.MinValue;
+    bool hfBusy, hfAutoOn; string hfApp;
+    DateTime callSkipLogged = DateTime.MinValue;
+    bool trayBattery;
+    string earPauseMode = "one"; DateTime selfMediaUntil = DateTime.MinValue; DateTime hfPolled = DateTime.MinValue;
 
     // identity + per-bud state
     readonly PodState[] own = new PodState[2];          // latest advert sent by the left [0] / right [1] bud
     readonly Dictionary<ulong, DateTime> myAddrs = new Dictionary<ulong, DateTime>();
-    int fpL = -1, fpR = -1; DateTime fpAt = DateTime.MinValue;
+    int fpL = -1, fpR = -1, fpC = -1; DateTime fpCAt = DateTime.MinValue; DateTime fpAt = DateTime.MinValue;
 
     Popup popup; WF.NotifyIcon tray; global::Windows.Devices.Bluetooth.Advertisement.BluetoothLEAdvertisementWatcher watcher;
     Dispatcher ui;
@@ -374,6 +416,34 @@ class App
         {0x2027,"AirPods Pro 3"},{0x2024,"AirPods Pro 2"},{0x2014,"AirPods Pro 2"},{0x200E,"AirPods Pro"},
         {0x2019,"AirPods 4"},{0x201B,"AirPods 4"},{0x2013,"AirPods 3"},{0x200F,"AirPods 2"},{0x2002,"AirPods"},
         {0x200A,"AirPods Max"},{0x201F,"AirPods Max"} };
+
+    [DllImport("kernel32.dll")] static extern bool AttachConsole(int pid);
+    static void Cli(string verb)
+    {
+        AttachConsole(-1);
+        var o = new System.IO.StreamWriter(Console.OpenStandardOutput()) { AutoFlush = true };
+        o.WriteLine();
+        if (verb == "help" || verb == "?")
+        {
+            o.WriteLine("AirPodsBar connect     bring the AirPods to this PC");
+            o.WriteLine("AirPodsBar disconnect  give them back");
+            o.WriteLine("AirPodsBar toggle      either, like the popup button");
+            o.WriteLine("AirPodsBar status      what they're doing now");
+            return;
+        }
+        string dir = AppDomain.CurrentDomain.BaseDirectory;
+        if (verb == "status")
+        {
+            string p = System.IO.Path.Combine(dir, "status.txt");
+            o.Write(System.IO.File.Exists(p) ? System.IO.File.ReadAllText(p) : "AirPodsBar isn't running\r\n");
+            return;
+        }
+        System.Threading.EventWaitHandle ev;
+        if (!System.Threading.EventWaitHandle.TryOpenExisting("Local\\AirPodsBar." + verb, out ev))
+        { o.WriteLine("AirPodsBar isn't running"); Environment.ExitCode = 1; return; }
+        ev.Set();
+        o.WriteLine(verb == "disconnect" ? "Giving the AirPods back" : verb == "connect" ? "Bringing the AirPods to this PC" : "Switching");
+    }
 
     [STAThread]
     static void Main(string[] args)
@@ -397,6 +467,7 @@ class App
             uint dn = Native.FindDevNode(tmac);
             var cid = Native.ContainerId(dn);
             sb.AppendLine("connected: " + Native.IsConnected(dn) + "  container: " + cid);
+            foreach (var f in Native.FindBtFilters(tmac, cid)) sb.AppendLine("bluetooth audio filter: " + f);
             sb.AppendLine("AirPods stereo output (active): " + (AudioRouting.FindA2dp(cid) ?? "none"));
             sb.AppendLine("AirPods stereo output (any state): " + (AudioRouting.FindA2dp(cid, 0xF) ?? "none"));
             sb.AppendLine("default output: " + AudioRouting.DefaultRender());
@@ -415,13 +486,19 @@ class App
         if (ri >= 0)
         {
             var a0 = new App { replay = true };
+            int fi = Array.IndexOf(args, "--fp");
+            if (fi >= 0)
+            {
+                var fp = args[fi + 1].Split(','); a0.fpL = int.Parse(fp[0]); a0.fpR = int.Parse(fp[1]); a0.fpAt = DateTime.Today;
+                if (fp.Length > 2) { a0.fpC = int.Parse(fp[2]); a0.fpCAt = DateTime.Today; }
+            }
             foreach (var line in System.IO.File.ReadAllLines(args[ri + 1]))
             {
                 var p = line.Split(' ');
                 if (p.Length < 6 || p[2] != "rssi" || p[4] != "raw") continue;
                 var raw = p[5].Split('-');
                 var d = new byte[27]; d[0] = 0x07; d[1] = 0x19; d[3] = 0x27; d[4] = 0x20;
-                for (int k = 0; k < 5; k++) d[5 + k] = Convert.ToByte(raw[k], 16);
+                for (int k = 0; k < Math.Min(6, raw.Length); k++) d[5 + k] = Convert.ToByte(raw[k], 16);
                 var st = PodState.Parse(d, 0x2027, int.Parse(p[3]), Convert.ToUInt64(p[1], 16));
                 st.At = DateTime.Today + TimeSpan.Parse(p[0]);
                 a0.OnAdvert(st);
@@ -429,6 +506,9 @@ class App
             System.IO.File.WriteAllText(args[ri + 2], a0.replayOut.ToString());
             return;
         }
+        string verb = args.Length > 0 ? args[0].TrimStart('-', '/').ToLowerInvariant() : "";
+        if (verb == "connect" || verb == "disconnect" || verb == "toggle" || verb == "status" || verb == "help" || verb == "?")
+        { Cli(verb); return; }
         bool created; var mutex = new System.Threading.Mutex(true, "Local\\AirPodsBar", out created);
         if (!created) return;
         var a = new App();
@@ -491,12 +571,15 @@ class App
                 else if (k == "ignore") foreach (var x in v.Split(',')) if (x.Trim() != "") AudioActivity.Ignore.Add(x.Trim());
                 else if (k == "min_rssi") minRssi = int.Parse(v);
                 else if (k == "ear_pause") earPause = v == "1";
+                else if (k == "ear_pause_mode" && (v == "one" || v == "both")) earPauseMode = v;
+                else if (k == "tray_battery") trayBattery = v == "1";
                 else if (k == "hands_free" && (v == "auto" || v == "on" || v == "off")) hfMode = v;
                 else if (k == "call_apps") MicUse.CallApps = v.ToLowerInvariant().Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
                 else if (k == "fingerprint")
                 {
                     var p = v.Split(',');
                     fpL = int.Parse(p[0]); fpR = int.Parse(p[1]);
+                    if (p.Length > 3) { fpC = int.Parse(p[3]); fpCAt = DateTime.Now; }
                     fpAt = DateTime.ParseExact(p[2], "yyyyMMddHHmmss", System.Globalization.CultureInfo.InvariantCulture);
                 }
             }
@@ -509,9 +592,9 @@ class App
         {
             System.IO.File.WriteAllText(System.IO.Path.Combine(dir, "settings.txt"),
                 "mac=" + mac + "\r\nmodel=" + model.ToString("X4") + "\r\nauto=" + (auto ? "1" : "0") + "\r\nrelease_after=" + releaseAfter.ToString(System.Globalization.CultureInfo.InvariantCulture) +
-                "\r\nmin_rssi=" + minRssi + "\r\near_pause=" + (earPause ? "1" : "0") + "\r\nhands_free=" + hfMode +
+                "\r\nmin_rssi=" + minRssi + "\r\near_pause=" + (earPause ? "1" : "0") + "\r\near_pause_mode=" + earPauseMode + "\r\ntray_battery=" + (trayBattery ? "1" : "0") + "\r\nhands_free=" + hfMode +
                 "\r\ncall_apps=" + string.Join(",", MicUse.CallApps) +
-                "\r\nfingerprint=" + fpL + "," + fpR + "," + fpAt.ToString("yyyyMMddHHmmss") + "\r\n# ignore=Spotify,chrome\r\n");
+                "\r\nfingerprint=" + fpL + "," + fpR + "," + fpAt.ToString("yyyyMMddHHmmss") + "," + fpC + "\r\n# ignore=Spotify,chrome\r\n");
         }
         catch { }
     }
@@ -531,9 +614,9 @@ class App
         devNode = Native.FindDevNode(mac);
         string m; devName = Models.TryGetValue(model, out m) ? m : "AirPods";
         wasConnected = devNode != 0 && Native.IsConnected(devNode);
-        Task.Run(() => { a2dp = Native.FindA2dpFilter(mac); Log("A2DP filter: " + (a2dp ?? "NOT FOUND")); });
         Log("start " + devName + " " + mac + " devnode=" + devNode + " connected=" + wasConnected);
         container = devNode != 0 ? Native.ContainerId(devNode) : Guid.Empty;
+        Task.Run(() => { var f = Native.FindBtFilters(mac, container); Log("audio filters: " + (f.Count == 0 ? "NOT FOUND" : string.Join(" | ", f))); });
         RestoreMutes();
         AudioRouting.StateChanged += (id, st) => System.Threading.ThreadPool.QueueUserWorkItem(_ => OnEndpoint(id, st));
         try { AudioRouting.Listen(); } catch (Exception ex) { Log("audio notifications: " + ex.Message); }
@@ -573,11 +656,26 @@ class App
         watcher.Stopped += (s, e) => ui.BeginInvoke(new Action(() =>
         {
             Log("BLE watcher stopped (" + e.Error + "), retrying");
-            var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(10) };
-            t.Tick += delegate { t.Stop(); try { watcher.Start(); } catch { } };
+            var t = new DispatcherTimer { Interval = TimeSpan.FromSeconds(3) };
+            t.Tick += delegate
+            {
+                try { watcher.Start(); t.Stop(); }
+                catch (Exception ex) { Log("BLE restart failed: " + ex.Message + "; retrying in 3 s"); }
+            };
             t.Start();
         }));
         try { watcher.Start(); } catch (Exception ex) { Log("BLE start failed: " + ex.Message); }
+        foreach (var verb in new[] { "connect", "disconnect", "toggle" })
+        {
+            string v = verb;
+            var ev = new System.Threading.EventWaitHandle(false, System.Threading.EventResetMode.AutoReset, "Local\\AirPodsBar." + v);
+            System.Threading.ThreadPool.RegisterWaitForSingleObject(ev, (st, to) => ui.BeginInvoke(new Action(() =>
+            {
+                Log("command line: " + v);
+                bool c = Connected;
+                if (v == "toggle" || (v == "connect" && !c) || (v == "disconnect" && c)) Toggle(true);
+            })), null, -1, false);
+        }
 
         // Connection state + "is the PC playing?" are polled on a worker thread so the UI thread
         // (and the popup's animations) never wait on Core Audio or the device manager.
@@ -589,6 +687,7 @@ class App
                 try { c = devNode != 0 && Native.IsConnected(devNode); p = AudioActivity.Playing(threshold); pcAudible = p != null; }
                 catch (Exception ex) { Log("sense: " + ex.Message); }
                 try { string any; micCallApp = MicUse.CallAppInUse(out any); } catch { }
+                try { var ep0 = earPaused; if (ep0 != null) MediaCtl.DropUserChanged(ep0); var hp0 = handoffPaused; if (hp0 != null) MediaCtl.DropUserChanged(hp0); } catch { }
                 if ((DateTime.Now - hfPolled).TotalSeconds > 2)
                 {
                     hfPolled = DateTime.Now;
@@ -641,6 +740,8 @@ class App
             int tol = age < 45 ? 10 : 20, matched = 0;
             if (s.L >= 0 && fpL >= 0) { if (Math.Abs(s.L - fpL) > tol) return false; matched++; }
             if (s.R >= 0 && fpR >= 0) { if (Math.Abs(s.R - fpR) > tol) return false; matched++; }
+            // the case too (your second pair can have the same bud levels but a different case)
+            if (s.Case >= 0 && fpC >= 0 && (now - fpCAt).TotalMinutes < 45 && !s.CaseChg && Math.Abs(s.Case - fpC) > 10) return false;
             return matched > 0 && s.Rssi >= (age < 45 ? -72 : -62);
         }
         // nothing learned yet: learn from a case opened right next to the PC
@@ -651,10 +752,83 @@ class App
     {
         myAddrs[s.Addr] = now;
         bool changed = (s.L >= 0 && s.L != fpL) || (s.R >= 0 && s.R != fpR) || (now - fpAt).TotalMinutes > 10;
+        if (s.Case >= 0) { if (s.Case != fpC) changed = true; fpC = s.Case; fpCAt = now; }
         if (s.L >= 0) fpL = s.L;
         if (s.R >= 0) fpR = s.R;
         fpAt = now;
         if (changed && !replay) SaveSettings();
+    }
+
+    // Recover from a wrong or outdated fingerprint (batteries changed while out of sight, or the
+    // first pick was someone else's AirPods):
+    //  - for 10 s after your AirPods connect to this PC, the strongest nearby pair is taken as yours
+    //    (they're in your ears; same idea as MagicPods' 10-second check)
+    //  - when yours haven't been heard for 20 s, a case opened right next to the PC is taken as yours
+    //  - a complete report 10 dB stronger than the pair we're following replaces it (AirPodsDesktop)
+    DateTime anchorUntil = DateTime.MinValue;
+    bool Reanchor(PodState s, DateTime now)
+    {
+        if (s.L < 0 && s.R < 0) return false;
+        bool stale = mine == null || (now - mine.At).TotalSeconds > 20;
+        string why = null;
+        if (now < anchorUntil && s.Rssi >= -62 && (stale || s.Rssi >= mine.Rssi + 6)) why = "strongest pair after connecting";
+        else if (stale && s.Case >= 0 && s.Rssi >= -55) why = "case opened next to the PC";
+        else if (!stale && s.L >= 0 && s.R >= 0 && s.Rssi >= mine.Rssi + 10 && s.Rssi >= -50) why = "much closer complete report";
+        if (why == null) return false;
+        Log("re-learned your AirPods: " + why + " (L" + s.L + " R" + s.R + ", rssi " + s.Rssi + ")");
+        myAddrs.Clear();
+        return true;
+    }
+
+    // Two pairs with the same battery levels nearby (e.g. your second set in its case) both pass the
+    // fingerprint. Physical consistency tells them apart: while the bud we're following keeps
+    // broadcasting, another device can't claim that bud is somewhere else, and a "both in case"
+    // report can't be right while the other bud we're following says it's in your ear.
+    bool Conflicts(PodState s, DateTime now)
+    {
+        int side = s.LeftSrc ? 0 : 1;
+        var inc = own[side];
+        if (inc != null && inc.Addr != s.Addr && (now - inc.At).TotalSeconds < 4
+            && Loc(inc, side == 0) != Loc(s, side == 0) && s.Rssi < inc.Rssi + 10) return Reject(s, now, "disagrees with the bud we're following");
+        var o = own[1 - side];
+        if (o != null && o.Addr != s.Addr && (now - o.At).TotalSeconds < 4 && s.BothInCase && Loc(o, side == 1) == 1
+            && s.Rssi < o.Rssi + 10) return Reject(s, now, "says the in-ear bud is in its case");
+        return false;
+    }
+    Dictionary<ulong, DateTime> rejectLogged = new Dictionary<ulong, DateTime>();
+    bool Reject(PodState s, DateTime now, string why)
+    {
+        myAddrs.Remove(s.Addr);
+        DateTime t;
+        if (!rejectLogged.TryGetValue(s.Addr, out t) || (now - t).TotalMinutes > 5)
+        {
+            rejectLogged[s.Addr] = now;
+            Log("ignoring other AirPods " + s.Addr.ToString("X12") + " (rssi " + s.Rssi + "): " + why);
+            if (replay) replayOut.AppendLine(now.ToString("HH:mm:ss.fff") + "  (ignored " + s.Addr.ToString("X12") + ": " + why + ")");
+        }
+        return true;
+    }
+
+    DateTime phaseSince = DateTime.MinValue;
+    bool lidHold; DateTime lidHoldSince = DateTime.MinValue;
+    int[] lowWarned = { 101, 101 };
+    string LowBattery(PodState m)
+    {
+        string res = null;
+        for (int side = 0; side < 2; side++)
+        {
+            int pct = side == 0 ? m.L : m.R; bool chg = side == 0 ? m.LChg : m.RChg, ear = side == 0 ? m.LEar : m.REar;
+            if (pct < 0) continue;
+            if (chg || pct > 25) { lowWarned[side] = 101; continue; }
+            int level = pct <= 10 ? 10 : pct <= 20 ? 20 : 101;
+            if (ear && level < lowWarned[side])
+            {
+                lowWarned[side] = level;
+                if (res == null) res = (side == 0 ? "Left" : "Right") + " AirPod battery low · " + pct + "%";
+                else res = "AirPods battery low · L " + m.L + "% R " + m.R + "%";
+            }
+        }
+        return res;
     }
 
     static int InEar(PodState s) { return (Loc(s, true) == 1 ? 1 : 0) + (Loc(s, false) == 1 ? 1 : 0); }
@@ -662,9 +836,13 @@ class App
     void OnAdvert(PodState s)
     {
         if (!replay) Diag(s);
-        if (s.Rssi < minRssi) return;
         var now = s.At;
-        if (!IsMine(s, now)) return;
+        DateTime seenAt;
+        bool tracked = myAddrs.TryGetValue(s.Addr, out seenAt) && (now - seenAt).TotalMinutes < 20;
+        // signal floor, except for buds we're already following (a weak packet from them still counts)
+        if (s.Rssi < minRssi && !tracked) return;
+        if (!IsMine(s, now) && !Reanchor(s, now)) return;
+        if (Conflicts(s, now)) return;
         Learn(s, now);
 
         // When the buds are apart (one in the case, one out) each broadcasts, and each one's view of
@@ -687,11 +865,14 @@ class App
 
         string msg = null;
         int l = Loc(m, true), r = Loc(m, false);
+        bool caseOpenNow = l == 2 && r == 2 && m.LidOpen && m.Rssi >= -66 && (now - started).TotalSeconds > 5;
         if (!fresh)
         {
             // adverts (re)start when the case opens
-            if (l == 2 && r == 2 && m.Rssi >= -66 && (now - started).TotalSeconds > 5) msg = "Case open";
+            if (caseOpenNow) msg = "Case open";
         }
+        else if (caseOpenNow && !prev.LidOpen && Loc(prev, true) == 2 && Loc(prev, false) == 2
+                 && (now - lidHoldSince).TotalSeconds > 10) msg = "Case open";
         else
         {
             int pl = Loc(prev, true), pr = Loc(prev, false);
@@ -700,40 +881,61 @@ class App
             else msg = ml ?? mr;
             if (msg != null) EarPause(InEar(prev), InEar(m), now);
         }
+        // Like an iPhone: the card stays up while the case is open (up to 90 s) and goes when it closes
+        // or a bud comes out.
+        bool wasHeld = lidHold;
+        lidHold = (msg == "Case open" || lidHold) && l == 2 && r == 2 && m.LidOpen && (now - lidHoldSince).TotalSeconds < 90;
+        if (msg == "Case open") lidHoldSince = now;
+        if (lidHold) eventUntil = now.AddSeconds(2);
+        if (wasHeld && !lidHold && msg == null && !replay && popup.IsVisible) popup.HideIn(m.LidOpen ? 4.5 : 1.2);
+
+        // Low battery, like the iPhone's banner: at 20% and 10%, while the bud is in use
+        string low = LowBattery(m);
+        if (msg == null && low != null) msg = low;
+
         if (msg != null && (m.Rssi >= -66 || wasConnected))
         {
-            eventMsg = msg; eventUntil = now.AddSeconds(4.5);
+            eventMsg = msg; eventUntil = now.AddSeconds(lidHold ? 2 : msg == low ? 6 : 4.5);
             Log("event: " + msg + " (rssi " + m.Rssi + ", " + s.Raw + ")");
             if (replay) { replayOut.AppendLine(now.ToString("HH:mm:ss.fff") + "  " + msg); return; }
-            RenderPopup(); popup.ShowNear(false, 4.5);
+            RenderPopup(); popup.ShowNear(false, lidHold ? 90 : msg == low ? 6 : 4.5);
         }
         else if (!replay && popup.IsVisible) RenderPopup();
         RefreshTray();
     }
 
     // Like on an iPhone or Mac: take an AirPod out while the PC is playing through them and it pauses;
-    // put it back and it resumes.
+    // put it back and it resumes. Policy "one": pause when either comes out, resume when they're
+    // all back. Policy "both": pause only when both are out, resume when one goes back in.
+    // Only what *we* paused is resumed, and not if you've pressed play/pause yourself since.
     void EarPause(int before, int after, DateTime now)
     {
         if (!earPause || !wasConnected || replay) return;
-        if (after < before && earPaused == null)
+        bool pause = earPauseMode == "both" ? (after == 0 && before > 0) : (after < before);
+        bool resume = earPauseMode == "both" ? (after > 0 && before == 0) : (after > before && after >= earPausedCount);
+        if (pause && earPaused == null)
         {
+            var ep = podsEp;
             System.Threading.ThreadPool.QueueUserWorkItem(_ =>
             {
+                if (ep == null || AudioRouting.DefaultRender() != ep) return;   // only if sound is going to the AirPods
                 string names; var p = MediaCtl.PausePlaying(out names);
                 if (p.Count == 0) return;
+                selfMediaUntil = DateTime.Now.AddSeconds(2);
                 Log("AirPod out of ear: paused " + names);
                 ui.BeginInvoke(new Action(() => { earPaused = p; earPausedAt = now; earPausedCount = before; }));
             });
         }
-        else if (after > before && earPaused != null)
+        else if (resume && earPaused != null)
         {
             var p = earPaused; earPaused = null;
-            if (after >= earPausedCount && (now - earPausedAt).TotalMinutes < 5)
-            {
-                Log("AirPod back in ear: resuming");
-                System.Threading.ThreadPool.QueueUserWorkItem(_ => MediaCtl.Resume(p));
-            }
+            if ((now - earPausedAt).TotalMinutes < 5)
+                System.Threading.ThreadPool.QueueUserWorkItem(_ =>
+                {
+                    int n = MediaCtl.ResumeIfStillPaused(p);
+                    selfMediaUntil = DateTime.Now.AddSeconds(2);
+                    Log("AirPod back in ear: " + (n > 0 ? "resumed " + n : "nothing to resume (you'd changed it)"));
+                });
         }
     }
 
@@ -759,7 +961,11 @@ class App
                     if (r != null && r.Count > 0 && (DateTime.Now - resumeSetAt).TotalSeconds < 40)
                     {
                         System.Threading.Thread.Sleep(600);     // let players move to the new output first
+                        selfMediaUntil = DateTime.Now.AddSeconds(4);
                         MediaCtl.Resume(r); Log("resumed on AirPods");
+                        // AirPods sometimes pause right after connecting (LibrePods sees the same): nudge once more
+                        System.Threading.Thread.Sleep(1500);
+                        if (MediaCtl.ResumeIfStillPaused(r) > 0) Log("resumed again (AirPods paused it on connect)");
                     }
                 }
                 else if (id != null && id == podsEp && podsActive)
@@ -864,7 +1070,13 @@ class App
             if (connectMuted == null) return;
             Log("AirPods audio didn't come up within 35 s; speakers back on");
             EndConnectMute();
-            ui.BeginInvoke(new Action(() => SetConnPhase(0)));
+            ui.BeginInvoke(new Action(() =>
+            {
+                if (popup.Phase != 1) return;
+                SetConnPhase(0);
+                eventMsg = "AirPods sound didn't come through · try again"; eventUntil = DateTime.Now.AddSeconds(5);
+                RenderPopup(); popup.ShowNear(false, 5);
+            }));
             var held = resumeOnConnect; resumeOnConnect = null;
             if (held != null) MediaCtl.Resume(held);
         });
@@ -921,7 +1133,7 @@ class App
             System.IO.File.AppendAllText(p, DateTime.Now.ToString("HH:mm:ss.fff") + " " + s.Addr.ToString("X12") + " rssi " + s.Rssi
                 + " raw " + s.Raw + "  L" + s.L + (s.LEar ? " ear" : "") + (s.LChg ? " chg" : "") + " R" + s.R + (s.REar ? " ear" : "") + (s.RChg ? " chg" : "")
                 + " case" + s.Case + (s.BothInCase ? " both-in-case" : "") + (s.LidOpen ? " lid-open" : " lid-closed")
-                + " loc " + Loc(s, true) + "/" + Loc(s, false) + (mine != null && mine.Addr == s.Addr ? " *mine" : "") + Environment.NewLine);
+                + " loc " + Loc(s, true) + "/" + Loc(s, false) + " conn " + (s.Conn < 0 ? "?" : s.Conn.ToString("X2")) + (mine != null && mine.Addr == s.Addr ? " *mine" : "") + Environment.NewLine);
         }
         catch { }
     }
@@ -932,8 +1144,18 @@ class App
     {
         var now = DateTime.Now;
         HandsFreeTick(now, connected);
+        if (lidHold && mine != null && (now - mine.At).TotalSeconds > 3) { lidHold = false; popup.HideIn(1.2); }
+        // Switching never got as far as connecting (the iPhone is holding on to them, or they're out of range)
+        if (popup.Phase == 1 && !connected && (now - phaseSince).TotalSeconds > 15)
+        {
+            Log("connect didn't happen within 15 s");
+            EndConnectMute(); SetConnPhase(0);
+            eventMsg = "Couldn't connect · try again"; eventUntil = now.AddSeconds(5);
+            RenderPopup(); popup.ShowNear(false, 5);
+        }
         if (handoffPaused != null && (connected || (now - handoffAt).TotalMinutes > 10)) { handoffPaused = null; if (popup.IsVisible) RenderPopup(); }
 
+        if (proc != null && now < selfMediaUntil) proc = null;            // sound we resumed ourselves
         if (proc != null)
         {
             if (soundSince == null)
@@ -958,6 +1180,7 @@ class App
                 connectedAt = now;
                 unsolicited = !ours && soundSince == null;
                 Log("AirPods connected to PC" + (unsolicited ? " (on their own)" : ""));
+                anchorUntil = now.AddSeconds(10);
                 if (!podsActive) { System.Threading.ThreadPool.QueueUserWorkItem(_ => BeginConnectMute()); SetConnPhase(1); }
                 Notify(true);
             }
@@ -986,8 +1209,11 @@ class App
         }
         bool busy = busyAct || (now - lastAction).TotalSeconds < 8;
         bool podsFresh = mine != null && (now - mine.At).TotalSeconds < 10;
+        if (auto && !connected && !busy && !yielded && soundSince != null && podsFresh && mine.OnCall
+            && (now - soundSince.Value).TotalSeconds >= takeAfter && (now - callSkipLogged).TotalSeconds > 30)
+        { Log("not taking the AirPods: your iPhone is on a call"); callSkipLogged = now; }
         if (auto && !connected && !busy && !yielded && soundSince != null
-            && (now - soundSince.Value).TotalSeconds >= takeAfter && podsFresh && mine.AnyInEar)
+            && (now - soundSince.Value).TotalSeconds >= takeAfter && podsFresh && mine.AnyInEar && !mine.OnCall)
         {
             Log("auto take (" + proc + ", rssi " + mine.Rssi + ")");
             Act(true, "auto");
@@ -1009,6 +1235,7 @@ class App
     void Toggle(bool byUser)
     {
         if (popup.Phase == 1) return;              // already connecting
+        if (mine != null && mine.OnCall && (DateTime.Now - mine.At).TotalSeconds < 10) Log("taking the AirPods during an iPhone call (you asked)");
         bool connected = Connected;
         if (!connected) { pinned = true; SetConnPhase(1); }   // you asked for it: no auto hand-back until you give them back
         if (!connected) handoffPaused = null;
@@ -1023,7 +1250,7 @@ class App
         if (!connect) pinned = false;
         Task.Run(() =>
         {
-            if (a2dp == null) a2dp = Native.FindA2dpFilter(mac);
+            var filters = Native.FindBtFilters(mac, container);
             if (!connect) Away("sending AirPods back");
             if (connect) BeginConnectMute();
             if (connect && why != "auto")
@@ -1037,14 +1264,20 @@ class App
                 string n; var p = MediaCtl.PausePlaying(out n);
                 if (p.Count > 0) { resumeOnConnect = p; resumeSetAt = DateTime.Now; }
             }
-            string r = Native.Ks(a2dp, connect);
+            string r = Native.KsAll(filters, connect);
+            if (r.StartsWith("ok")) r = "ok";
             if (connect && r != "ok") { EndConnectMute(); ui.BeginInvoke(new Action(() => SetConnPhase(0))); }
             var held = resumeOnConnect;
             if (connect && held != null)
                 System.Threading.ThreadPool.QueueUserWorkItem(_ =>
                 {
                     System.Threading.Thread.Sleep(r == "ok" ? 36000 : 0);
-                    if (resumeOnConnect == held) { resumeOnConnect = null; MediaCtl.Resume(held); Log("AirPods didn't come over; resumed on this PC"); }
+                    if (resumeOnConnect == held)
+                    {
+                        resumeOnConnect = null; selfMediaUntil = DateTime.Now.AddSeconds(3);
+                        ui.BeginInvoke(new Action(() => yielded = true));
+                        MediaCtl.Resume(held); Log("AirPods didn't come over; resumed on this PC");
+                    }
                 });
             ui.BeginInvoke(new Action(() => { busyAct = false; lastAction = DateTime.Now; Log((connect ? "connect" : "disconnect") + " (" + why + "): " + r); }));
         });
@@ -1055,6 +1288,7 @@ class App
     {
         if (popup == null) return;
         popup.SetPhase(p);
+        phaseSince = DateTime.Now;
         if (phaseTimer != null) phaseTimer.Stop();
         if (p == 1) { RenderPopup(); popup.ShowNear(true); }
         if (p == 2)
@@ -1090,7 +1324,8 @@ class App
         if (handoffPaused != null) { text = "Paused \u00B7 AirPods left this PC"; dot = Color.FromRgb(255, 159, 10); return; }
         if (!fresh) { text = "Not nearby"; dot = Color.FromRgb(142, 142, 147); return; }
         if (mine.BothInCase) { text = mine.LidOpen ? "In case \u00B7 lid open" : "In case"; dot = Color.FromRgb(142, 142, 147); return; }
-        if (mine.AnyInEar) { text = "On your iPhone"; dot = Color.FromRgb(0, 122, 255); return; }
+        if (mine.OnCall) { text = "On a call on your iPhone"; dot = Color.FromRgb(52, 199, 89); return; }
+        if (mine.AnyInEar) { text = mine.Music ? "Playing on your iPhone" : "On your iPhone"; dot = Color.FromRgb(0, 122, 255); return; }
         text = "Nearby, not in ear"; dot = Color.FromRgb(142, 142, 147);
     }
 
@@ -1133,9 +1368,26 @@ class App
         }
         mic.DropDownOpening += (s, e) => { for (int i = 0; i < 3; i++) ((WF.ToolStripMenuItem)mic.DropDownItems[i]).Checked = micModes[i] == hfMode; };
         menu.Items.Add(mic);
-        var earItem = new WF.ToolStripMenuItem("Pause when an AirPod is taken out");
-        earItem.Click += (s, e) => { earPause = !earPause; SaveSettings(); };
+        var earItem = new WF.ToolStripMenuItem("Pause when you take AirPods out");
+        string[] earModes = { "one", "both", "off" };
+        string[] earLabels = { "When either one comes out", "Only when both come out", "Never" };
+        for (int i = 0; i < 3; i++)
+        {
+            int idx = i;
+            var it = new WF.ToolStripMenuItem(earLabels[i]);
+            it.Click += (s, e) => { earPause = idx < 2; if (idx < 2) earPauseMode = earModes[idx]; SaveSettings(); };
+            earItem.DropDownItems.Add(it);
+        }
+        earItem.DropDownOpening += (s, e) =>
+        {
+            for (int i = 0; i < 3; i++)
+                ((WF.ToolStripMenuItem)earItem.DropDownItems[i]).Checked = i == 2 ? !earPause : earPause && earModes[i] == earPauseMode;
+        };
         menu.Items.Add(earItem);
+        var trayItem = new WF.ToolStripMenuItem("Show battery in the tray icon");
+        trayItem.Click += (s, e) => { trayBattery = !trayBattery; SaveSettings(); traySig = null; RefreshTray(); };
+        menu.Opening += (s, e) => trayItem.Checked = trayBattery;
+        menu.Items.Add(trayItem);
         menu.Items.Add("Open log", null, (s, e) => System.Diagnostics.Process.Start(System.IO.Path.Combine(dir, "airpodsbar.log")));
         menu.Items.Add(new WF.ToolStripSeparator());
         menu.Items.Add("Quit", null, (s, e) => { tray.Visible = false; try { watcher.Stop(); } catch { } Application.Current.Shutdown(); });
@@ -1157,18 +1409,38 @@ class App
         if (mine != null && (DateTime.Now - mine.At).TotalSeconds < 120)
             batt = "\nL " + (mine.L >= 0 ? mine.L + "%" : "-") + "  R " + (mine.R >= 0 ? mine.R + "%" : "-") + "  Case " + (lastCase >= 0 ? lastCase + "%" : "-");
         string tip = devName + "\n" + text + batt;
-        string sig = tip + dot + auto;
+        int lowest = -1;
+        if (mine != null && (DateTime.Now - mine.At).TotalSeconds < 120)
+            foreach (var v in new[] { mine.LEar || !mine.REar ? mine.L : -1, mine.REar || !mine.LEar ? mine.R : -1 })
+                if (v >= 0 && (lowest < 0 || v < lowest)) lowest = v;
+        string sig = tip + dot + auto + trayBattery + lowest;
         if (sig == traySig) return;
         traySig = sig;
+        try { System.IO.File.WriteAllText(System.IO.Path.Combine(dir, "status.txt"), tip.Replace("\u00B7", "-").Replace("\n", "\r\n") + "\r\n"); } catch { }
         tray.Text = tip.Length > 63 ? tip.Substring(0, 63) : tip;
         var bmp = new SD.Bitmap(32, 32);
         using (var g = SD.Graphics.FromImage(bmp))
         {
             g.SmoothingMode = SD.Drawing2D.SmoothingMode.AntiAlias;
             var w = new SD.SolidBrush(SD.Color.FromArgb(auto ? 255 : 150, 245, 245, 247));
-            // two buds
-            g.FillEllipse(w, 3, 5, 12, 11); g.FillRectangle(w, 11, 12, 4, 14);
-            g.FillEllipse(w, 17, 5, 12, 11); g.FillRectangle(w, 17, 12, 4, 14);
+            if (trayBattery && lowest >= 0)
+            {
+                // the lowest bud's battery, like the iPhone's Batteries widget; red at 20% or less
+                g.TextRenderingHint = SD.Text.TextRenderingHint.AntiAliasGridFit;
+                string num = lowest >= 100 ? "99" : lowest.ToString();
+                using (var f = new SD.Font("Segoe UI", num.Length > 1 ? 17f : 20f, SD.FontStyle.Bold, SD.GraphicsUnit.Pixel))
+                {
+                    var br = lowest <= 20 ? (SD.Brush)new SD.SolidBrush(SD.Color.FromArgb(255, 69, 58)) : w;
+                    var sz = g.MeasureString(num, f);
+                    g.DrawString(num, f, br, (32 - sz.Width) / 2f - 2, 1);
+                }
+            }
+            else
+            {
+                // two buds
+                g.FillEllipse(w, 3, 5, 12, 11); g.FillRectangle(w, 11, 12, 4, 14);
+                g.FillEllipse(w, 17, 5, 12, 11); g.FillRectangle(w, 17, 12, 4, 14);
+            }
             var c = SD.Color.FromArgb(dot.R, dot.G, dot.B);
             g.FillEllipse(new SD.SolidBrush(SD.Color.FromArgb(30, 30, 30)), 19, 19, 13, 13);
             g.FillEllipse(new SD.SolidBrush(c), 21, 21, 9, 9);
