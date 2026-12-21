@@ -464,6 +464,13 @@ class Popup : Window
                 mx.SavePreview(System.IO.Path.Combine(dir, "7-max-" + col + "-on-head" + sfx + ".png"), ms(90, true, false, false), "Connected to this PC", wb);
                 mx.SavePreview(System.IO.Path.Combine(dir, "8-max-" + col + "-charging" + sfx + ".png"), ms(15, false, false, true), "Charging", wb);
                 App.OverEar = false;
+                // the artwork on its own, large, for checking the detail
+                var big = (FrameworkElement)MaxGlyph(col); big.Width = 400; big.Height = 360;
+                var bd = new Border { Width = 440, Height = 400, Background = new SolidColorBrush(lt ? Color.FromRgb(242, 242, 247) : Color.FromRgb(28, 28, 32)), Child = big };
+                bd.Measure(new Size(440, 400)); bd.Arrange(new Rect(0, 0, 440, 400)); bd.UpdateLayout();
+                var rb = new RenderTargetBitmap(880, 800, 192, 192, PixelFormats.Pbgra32); rb.Render(bd);
+                var pe = new PngBitmapEncoder(); pe.Frames.Add(BitmapFrame.Create(rb));
+                using (var f = System.IO.File.Create(System.IO.Path.Combine(dir, "9-max-" + col + "-large" + sfx + ".png"))) pe.Save(f);
             }
         }
     }
@@ -896,51 +903,95 @@ class Popup : Window
         return c;
     }
 
-    // AirPods Max, front view: mesh canopy over a steel band, two ear cups with cushions, Digital Crown on the right.
-    // (PRODUCT)RED edition: silver cups, red Digital Crown and red cushion linings.
+    // AirPods Max, front view, drawn on a 100 x 90 grid and scaled to fit the ring:
+    // a thin stainless frame arcing over the knit mesh canopy, telescoping arms into pivots on the cups,
+    // anodised aluminium cups with a soft top highlight, knit cushions on the inner sides showing their
+    // coloured lining, and the Digital Crown with the noise-control button on top of the right cup.
+    // (PRODUCT)RED edition: silver cups with a red Digital Crown and red cushion linings.
     public static UIElement MaxGlyph(string colour)
     {
-        Color cup, cushion, canopy, crown;
+        Color cup, fabric, lining, canopy, crown;
         switch ((colour ?? "").ToLowerInvariant().Replace(" ", "").Replace("(", "").Replace(")", "").Replace("product", ""))
         {
-            case "red":       cup = Color.FromRgb(226, 227, 229); cushion = Color.FromRgb(200, 16, 46);  canopy = Color.FromRgb(214, 214, 218); crown = Color.FromRgb(210, 18, 46); break;
-            case "midnight":  cup = Color.FromRgb(58, 62, 72);    cushion = Color.FromRgb(44, 47, 56);   canopy = Color.FromRgb(70, 74, 84);    crown = Color.FromRgb(58, 62, 72); break;
-            case "starlight": cup = Color.FromRgb(236, 228, 214); cushion = Color.FromRgb(228, 220, 204); canopy = Color.FromRgb(230, 224, 212); crown = Color.FromRgb(236, 228, 214); break;
-            case "blue":      cup = Color.FromRgb(146, 170, 204); cushion = Color.FromRgb(160, 182, 212); canopy = Color.FromRgb(170, 188, 212); crown = Color.FromRgb(146, 170, 204); break;
-            case "purple":    cup = Color.FromRgb(186, 170, 216); cushion = Color.FromRgb(198, 186, 224); canopy = Color.FromRgb(204, 194, 226); crown = Color.FromRgb(186, 170, 216); break;
-            case "orange":    cup = Color.FromRgb(236, 166, 120); cushion = Color.FromRgb(240, 186, 150); canopy = Color.FromRgb(238, 196, 168); crown = Color.FromRgb(236, 166, 120); break;
-            case "spacegray": case "spacegrey": cup = Color.FromRgb(92, 94, 99); cushion = Color.FromRgb(60, 62, 66); canopy = Color.FromRgb(72, 74, 78); crown = Color.FromRgb(92, 94, 99); break;
-            case "skyblue":   cup = Color.FromRgb(196, 218, 232); cushion = Color.FromRgb(206, 224, 236); canopy = Color.FromRgb(200, 218, 230); crown = Color.FromRgb(196, 218, 232); break;
-            case "green":     cup = Color.FromRgb(200, 216, 188); cushion = Color.FromRgb(210, 224, 200); canopy = Color.FromRgb(204, 218, 194); crown = Color.FromRgb(200, 216, 188); break;
-            case "pink":      cup = Color.FromRgb(242, 200, 194); cushion = Color.FromRgb(246, 214, 208); canopy = Color.FromRgb(244, 208, 202); crown = Color.FromRgb(242, 200, 194); break;
-            default:          cup = Color.FromRgb(226, 227, 229); cushion = Color.FromRgb(206, 206, 210); canopy = Color.FromRgb(214, 214, 218); crown = Color.FromRgb(226, 227, 229); break;
+            case "red":       cup = Color.FromRgb(222, 223, 226); fabric = Color.FromRgb(214, 214, 218); lining = Color.FromRgb(196, 14, 42);  canopy = Color.FromRgb(206, 207, 212); crown = Color.FromRgb(204, 16, 44); break;
+            case "midnight":  cup = Color.FromRgb(62, 66, 78);    fabric = Color.FromRgb(52, 55, 64);    lining = Color.FromRgb(40, 42, 50);   canopy = Color.FromRgb(58, 61, 72);    crown = Color.FromRgb(70, 74, 86); break;
+            case "starlight": cup = Color.FromRgb(234, 226, 212); fabric = Color.FromRgb(228, 221, 207); lining = Color.FromRgb(214, 205, 189); canopy = Color.FromRgb(226, 219, 205); crown = Color.FromRgb(234, 226, 212); break;
+            case "blue":      cup = Color.FromRgb(140, 166, 204); fabric = Color.FromRgb(160, 182, 214); lining = Color.FromRgb(128, 152, 192); canopy = Color.FromRgb(152, 174, 208); crown = Color.FromRgb(140, 166, 204); break;
+            case "purple":    cup = Color.FromRgb(180, 164, 212); fabric = Color.FromRgb(196, 184, 222); lining = Color.FromRgb(166, 150, 200); canopy = Color.FromRgb(190, 178, 218); crown = Color.FromRgb(180, 164, 212); break;
+            case "orange":    cup = Color.FromRgb(234, 160, 112); fabric = Color.FromRgb(240, 184, 148); lining = Color.FromRgb(222, 142, 94);  canopy = Color.FromRgb(236, 176, 138); crown = Color.FromRgb(234, 160, 112); break;
+            case "spacegray": case "spacegrey": cup = Color.FromRgb(96, 98, 104); fabric = Color.FromRgb(70, 72, 77); lining = Color.FromRgb(56, 58, 62); canopy = Color.FromRgb(74, 76, 82); crown = Color.FromRgb(104, 106, 112); break;
+            case "skyblue":   cup = Color.FromRgb(192, 214, 230); fabric = Color.FromRgb(204, 222, 236); lining = Color.FromRgb(178, 200, 218); canopy = Color.FromRgb(198, 216, 230); crown = Color.FromRgb(192, 214, 230); break;
+            case "green":     cup = Color.FromRgb(196, 212, 184); fabric = Color.FromRgb(208, 222, 198); lining = Color.FromRgb(182, 198, 170); canopy = Color.FromRgb(202, 216, 192); crown = Color.FromRgb(196, 212, 184); break;
+            case "pink":      cup = Color.FromRgb(240, 196, 190); fabric = Color.FromRgb(246, 212, 206); lining = Color.FromRgb(228, 180, 174); canopy = Color.FromRgb(242, 204, 198); crown = Color.FromRgb(240, 196, 190); break;
+            default:          cup = Color.FromRgb(222, 223, 226); fabric = Color.FromRgb(214, 214, 218); lining = Color.FromRgb(196, 196, 202); canopy = Color.FromRgb(206, 207, 212); crown = Color.FromRgb(222, 223, 226); break;
         }
-        Func<Color, double, Color> shade = (c, f) => Color.FromRgb((byte)Math.Max(0, Math.Min(255, c.R * f)), (byte)Math.Max(0, Math.Min(255, c.G * f)), (byte)Math.Max(0, Math.Min(255, c.B * f)));
-        var edge = new SolidColorBrush(Color.FromArgb(0x38, 0, 0, 0));
-        var c0 = new Canvas { Width = 36, Height = 32, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-        // steel headband frame (thin) and the knit mesh canopy hanging below it
-        c0.Children.Add(new Path { Data = Geometry.Parse("M5.5,15 C5.5,4.5 30.5,4.5 30.5,15"), Stroke = new SolidColorBrush(Color.FromRgb(176, 178, 184)), StrokeThickness = 1.3, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round });
-        c0.Children.Add(new Path { Data = Geometry.Parse("M8.5,14 C9,7.5 27,7.5 27.5,14"), Stroke = new SolidColorBrush(canopy), StrokeThickness = 3.2, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round });
-        // telescoping arms
-        foreach (double x in new[] { 5.0, 29.8 })
-        { var arm = new Rectangle { Width = 1.4, Height = 5, Fill = new SolidColorBrush(Color.FromRgb(186, 188, 194)) }; Canvas.SetLeft(arm, x); Canvas.SetTop(arm, 13); c0.Children.Add(arm); }
-        // ear cups: a soft vertical gradient for the anodised aluminium, cushion lining on the inner side
-        foreach (bool leftCup in new[] { true, false })
+        Func<Color, double, Color> k = (c, f) => Color.FromRgb((byte)Math.Max(0, Math.Min(255, c.R * f)), (byte)Math.Max(0, Math.Min(255, c.G * f)), (byte)Math.Max(0, Math.Min(255, c.B * f)));
+        Func<Color, double, Color> lift = (c, t) => Color.FromRgb((byte)(c.R + (255 - c.R) * t), (byte)(c.G + (255 - c.G) * t), (byte)(c.B + (255 - c.B) * t));
+        Func<byte, Color, Color> a = (al, c) => Color.FromArgb(al, c.R, c.G, c.B);
+        var edge = new SolidColorBrush(Color.FromArgb(0x40, 0, 0, 0));
+        var steel = new LinearGradientBrush(new GradientStopCollection {
+            new GradientStop(Color.FromRgb(236, 237, 240), 0), new GradientStop(Color.FromRgb(168, 171, 178), 0.55), new GradientStop(Color.FromRgb(206, 208, 213), 1) }, new Point(0, 0), new Point(0, 1));
+        var c0 = new Canvas { Width = 100, Height = 94 };
+        Action<UIElement, double, double> put = (e, x, y) => { Canvas.SetLeft(e, x); Canvas.SetTop(e, y); c0.Children.Add(e); };
+        Func<string, Brush, double, Path> line = (d, br, w) => new Path { Data = Geometry.Parse(d), Stroke = br, StrokeThickness = w, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round };
+
+        // soft contact shadows under the cups
+        foreach (double x in new[] { -1.0, 61.0 })
+            put(new Ellipse { Width = 40, Height = 5, Fill = new RadialGradientBrush(Color.FromArgb(0x50, 0, 0, 0), Color.FromArgb(0, 0, 0, 0)) }, x, 88.5);
+
+        // headband: thin stainless frame with flat shoulders; the knit canopy hangs a little below it
+        const string frameD = "M13.5,47 L13.5,31 C13.5,12.5 26,6.5 50,6.5 C74,6.5 86.5,12.5 86.5,31 L86.5,47";
+        const string canopyD = "M19.5,40.5 C19.5,23 30.5,15.5 50,15.5 C69.5,15.5 80.5,23 80.5,40.5";
+        c0.Children.Add(line(frameD, new SolidColorBrush(Color.FromArgb(0x38, 0, 0, 0)), 3.1));
+        c0.Children.Add(line(frameD, steel, 2.3));
+        c0.Children.Add(line("M15.5,26 C18,12.5 30,7.6 50,7.6", new SolidColorBrush(Color.FromArgb(0xB0, 255, 255, 255)), 0.6));   // glint on the steel
+        c0.Children.Add(line(canopyD, new SolidColorBrush(k(canopy, 0.8)), 8.4));
+        c0.Children.Add(line(canopyD, new LinearGradientBrush(lift(canopy, 0.3), k(canopy, 0.94), 90), 7.2));
+        // knit: two faint seams along the edges and a very fine weave, so it reads as fabric, not metal
+        c0.Children.Add(line("M21.5,40 C21.5,24.4 31.6,17.9 50,17.9 C68.4,17.9 78.5,24.4 78.5,40", new SolidColorBrush(Color.FromArgb(0x1E, 0, 0, 0)), 0.45));
+        c0.Children.Add(line("M17.6,40.5 C17.6,21.6 29.4,13.2 50,13.2 C70.6,13.2 82.4,21.6 82.4,40.5", new SolidColorBrush(Color.FromArgb(0x55, 255, 255, 255)), 0.45));
+        var weave = line(canopyD, new SolidColorBrush(Color.FromArgb(0x0C, 0, 0, 0)), 6.6);
+        weave.StrokeDashArray = new DoubleCollection { 0.05, 0.12 }; weave.StrokeDashCap = PenLineCap.Flat; c0.Children.Add(weave);
+        foreach (double x in new[] { 13.5, 80.5 })      // the canopy's ends clip onto the frame
+            put(new Rectangle { Width = 6, Height = 2.4, RadiusX = 1.2, RadiusY = 1.2, Fill = steel }, x, 39.4);
+
+        foreach (bool right in new[] { false, true })
         {
-            double x = leftCup ? 1 : 25;
-            var shadow = new Ellipse { Width = 9, Height = 2.6, Fill = new SolidColorBrush(Color.FromArgb(0x30, 0, 0, 0)) }; Canvas.SetLeft(shadow, x + 0.5); Canvas.SetTop(shadow, 30); c0.Children.Add(shadow);
-            var cushionR = new Rectangle { Width = 4, Height = 14, RadiusX = 2, RadiusY = 2, Fill = new SolidColorBrush(cushion), Stroke = edge, StrokeThickness = 0.5 };
-            Canvas.SetLeft(cushionR, leftCup ? x + 7.5 : x - 1.5); Canvas.SetTop(cushionR, 16.5); c0.Children.Add(cushionR);
-            var body = new Rectangle { Width = 10, Height = 15.5, RadiusX = 3.6, RadiusY = 3.6, Stroke = edge, StrokeThickness = 0.6,
-                Fill = new LinearGradientBrush(shade(cup, 1.06), shade(cup, 0.88), new Point(0.3, 0), new Point(0.7, 1)) };
-            Canvas.SetLeft(body, x); Canvas.SetTop(body, 15.5); c0.Children.Add(body);
+            double ax = right ? 86.5 : 13.5;            // arm line = cup centre
+            // telescoping arm: the frame's rod slides into a wider sleeve, which ends in the pivot on the cup
+            put(new Rectangle { Width = 3.6, Height = 7, RadiusX = 0.9, RadiusY = 0.9, Fill = steel, Stroke = edge, StrokeThickness = 0.3 }, ax - 1.8, 46.5);
+            put(new Rectangle { Width = 10, Height = 3.6, RadiusX = 1.8, RadiusY = 1.8, Fill = steel, Stroke = edge, StrokeThickness = 0.35 }, ax - 5, 53.4);
+
+            // cushion first (it sits behind the cup's inner edge): knit fabric, coloured lining facing in
+            double cu = right ? 60.5 : 24.5;
+            put(new Rectangle { Width = 15, Height = 31.5, RadiusX = 6, RadiusY = 6, Stroke = edge, StrokeThickness = 0.45,
+                Fill = new LinearGradientBrush(new GradientStopCollection { new GradientStop(lift(fabric, 0.25), 0), new GradientStop(fabric, 0.45), new GradientStop(k(fabric, 0.84), 1) }, new Point(0.5, 0), new Point(0.5, 1)) }, cu, 57.8);
+            var knitC = new Rectangle { Width = 15, Height = 31.5, RadiusX = 6, RadiusY = 6, Stroke = new SolidColorBrush(Color.FromArgb(0x12, 0, 0, 0)), StrokeThickness = 15, StrokeDashArray = new DoubleCollection { 0.04, 0.1 } };
+            put(knitC, cu, 57.8);
+            put(new Rectangle { Width = 5.2, Height = 27, RadiusX = 2.6, RadiusY = 2.6,
+                Fill = new LinearGradientBrush(new GradientStopCollection { new GradientStop(lift(lining, 0.18), 0), new GradientStop(lining, 0.4), new GradientStop(k(lining, 0.72), 1) }, new Point(0.5, 0), new Point(0.5, 1)) },
+                right ? cu + 1.3 : cu + 15 - 1.3 - 5.2, 60);
+
+            // cup: anodised aluminium shell, lit from above
+            double x0 = ax - 13.5;
+            put(new Rectangle { Width = 27, Height = 33, RadiusX = 11, RadiusY = 11, StrokeThickness = 0.55, Stroke = new SolidColorBrush(a(0x60, k(cup, 0.55))),
+                Fill = new LinearGradientBrush(new GradientStopCollection {
+                    new GradientStop(lift(cup, 0.4), 0), new GradientStop(cup, 0.3), new GradientStop(k(cup, 0.92), 0.7), new GradientStop(k(cup, 0.8), 1) }, new Point(0.5, 0), new Point(0.5, 1)) }, x0, 56.5);
+            put(new Rectangle { Width = 27, Height = 33, RadiusX = 11, RadiusY = 11,
+                Fill = new LinearGradientBrush(right ? a(0x22, Colors.Black) : a(0x40, Colors.White), right ? a(0x40, Colors.White) : a(0x22, Colors.Black), 0) }, x0, 56.5);
+            put(new Rectangle { Width = 19, Height = 7, RadiusX = 3.5, RadiusY = 3.5,
+                Fill = new LinearGradientBrush(Color.FromArgb(0x90, 255, 255, 255), Color.FromArgb(0, 255, 255, 255), 90) }, x0 + 4, 57.6);   // soft top highlight
         }
-        // Digital Crown on top of the right cup, and the noise-control button beside it
-        var crownR = new Rectangle { Width = 3.6, Height = 2.6, RadiusX = 0.8, RadiusY = 0.8, Fill = new SolidColorBrush(crown), Stroke = edge, StrokeThickness = 0.4 };
-        Canvas.SetLeft(crownR, 29.6); Canvas.SetTop(crownR, 13.3); c0.Children.Add(crownR);
-        var nc = new Rectangle { Width = 3, Height = 1.4, RadiusX = 0.7, RadiusY = 0.7, Fill = new SolidColorBrush(shade(cup, 0.8)) };
-        Canvas.SetLeft(nc, 25.8); Canvas.SetTop(nc, 14.4); c0.Children.Add(nc);
-        return c0;
+
+        // on top of the right cup: noise-control button left of the pivot, ridged Digital Crown right of it
+        put(new Rectangle { Width = 7, Height = 2.4, RadiusX = 1.2, RadiusY = 1.2, Fill = new LinearGradientBrush(lift(cup, 0.25), k(cup, 0.72), 90), Stroke = edge, StrokeThickness = 0.3 }, 74.2, 54.6);
+        var crownG = new LinearGradientBrush(new GradientStopCollection {
+            new GradientStop(lift(crown, 0.4), 0), new GradientStop(crown, 0.45), new GradientStop(k(crown, 0.68), 1) }, new Point(0, 0), new Point(0, 1));
+        put(new Rectangle { Width = 6.2, Height = 5, RadiusX = 1.3, RadiusY = 1.3, Fill = crownG, Stroke = new SolidColorBrush(a(0x70, k(crown, 0.45))), StrokeThickness = 0.35 }, 91.4, 53.4);
+        for (int i = 0; i < 5; i++)
+            put(new Rectangle { Width = 0.4, Height = 4, Fill = new SolidColorBrush(Color.FromArgb(0x40, 0, 0, 0)) }, 92.3 + i * 1.1, 53.9);
+
+        return new Viewbox { Width = 40, Height = 37.6, Stretch = Stretch.Uniform, Child = c0, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
     }
 
     static UIElement CaseGlyph()

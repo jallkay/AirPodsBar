@@ -155,7 +155,7 @@ static class Native
         var b = Prop(inst, new Guid("83DA6326-97A6-4088-9453-A1923F573B29"), 15);
         return b != null && b[0] != 0;
     }
-    // the name Windows shows, e.g. "Hollie's AirPods Max" (DEVPKEY_Device_FriendlyName)
+    // the name Windows shows, e.g. "Sam's AirPods Max" (DEVPKEY_Device_FriendlyName)
     public static string FriendlyName(uint inst)
     {
         var b = Prop(inst, new Guid("A45C254E-DF1C-4EFD-8020-67D146A850E0"), 14);
