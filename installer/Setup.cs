@@ -1,0 +1,701 @@
+// PodPCSetup.exe: one-click installer and uninstaller for PodPC.
+//
+// Built by build-setup.cmd with the C# compiler that ships with Windows. The app, the proxy service and
+// hfp.exe are embedded as resources, so the setup is a single file.
+//
+// What it does, and where:
+//   Always, as you (no admin):
+//     - copies PodPC.exe and hfp.exe to %USERPROFILE%\.airpods-autoswitch\app (the same place
+//       install-startup.ps1 used, so existing settings are kept on upgrade)
+//     - Start menu shortcut, optional "start when I sign in" shortcut
+//     - an entry in Settings > Apps > Installed apps, for uninstalling
+//   Only when you tick an option that needs it, after one UAC prompt (the setup re-runs itself elevated):
+//     - "AirPods microphone for calls": hfp.exe copied to C:\Program Files\PodPC and two on-demand
+//       scheduled tasks (\PodPC\HandsFree On/Off) that run it for you with admin rights. The exe they
+//       run lives in Program Files, which normal programs cannot change.
+//     - "Mac-style hand-over": installs usbip-win2 with winget if it is missing, then installs the
+//       PodPCProxy service from C:\Program Files\PodPC (PodPCProxy.exe --install-service).
+//
+// Uninstall (Settings > Apps, or PodPCSetup.exe --uninstall) reverses all of it. The service's own
+// uninstaller restores the original Bluetooth driver first. usbip-win2 is left installed: it is someone
+// else's software and may be used by other things.
+
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Linq;
+using System.Management;
+using System.Reflection;
+using System.Security.Principal;
+using System.ServiceProcess;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Threading;
+using System.Windows.Forms;
+using Microsoft.Win32;
+
+static class SetupInfo
+{
+    public const string Version = "0.10.0";
+    public const string Product = "PodPC";
+    public const string Publisher = "jallkay";
+    public const string Url = "https://github.com/jallkay/PodPC";
+    public const string ServiceName = "PodPCProxy";
+    public const string HfpTaskOn = @"\PodPC\HandsFree On";
+    public const string HfpTaskOff = @"\PodPC\HandsFree Off";
+    public const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\PodPC";
+
+    public static string AppDir { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), @".airpods-autoswitch\app"); } }
+    public static string AppExe { get { return Path.Combine(AppDir, "PodPC.exe"); } }
+    public static string SetupCopy { get { return Path.Combine(AppDir, "PodPCSetup.exe"); } }
+    public static string StartupLink { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup), "PodPC.lnk"); } }
+    public static string StartMenuLink { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "PodPC.lnk"); } }
+
+    public static string ProgramFilesDir
+    {
+        get
+        {
+            string pf = Environment.GetEnvironmentVariable("ProgramW6432");
+            if (string.IsNullOrEmpty(pf)) pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+            return Path.Combine(pf, "PodPC");
+        }
+    }
+    public static string AdminLog { get { return Path.Combine(ProgramFilesDir, "setup-admin.log"); } }
+
+    // Before December 2026 the project was called AirPodsBar. Setup removes the old pieces when it finds them.
+    public const string OldServiceName = "AirPodsBarHci";
+    public static readonly string[] OldTasks = { @"\AirPodsBar\HandsFree On", @"\AirPodsBar\HandsFree Off" };
+    public static string OldProgramFilesDir { get { return Path.Combine(Path.GetDirectoryName(ProgramFilesDir), "AirPodsBar"); } }
+    public static string OldStartupLink { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup), "AirPods.lnk"); } }
+}
+
+// ------------------------------------------------------------------ what is on this PC
+class PairedPods
+{
+    public string Mac, Model, Name;
+    public override string ToString() { return Name; }
+}
+
+static class Probe
+{
+    static readonly Regex PodsRx = new Regex(
+        @"^BTHENUM\\\{0000110B-0000-1000-8000-00805F9B34FB\}_VID&0001004C_PID&([0-9A-F]{4})\\.*&([0-9A-F]{12})_C",
+        RegexOptions.IgnoreCase);
+
+    // AirPods (and Beats) paired with Windows: their A2DP sink, vendor 0x004C.
+    public static List<PairedPods> FindAirPods()
+    {
+        var list = new List<PairedPods>();
+        try
+        {
+            using (var s = new ManagementObjectSearcher("SELECT DeviceID, Name FROM Win32_PnPEntity WHERE DeviceID LIKE 'BTHENUM%'"))
+                foreach (ManagementObject o in s.Get())
+                {
+                    string id = (o["DeviceID"] as string) ?? "";
+                    Match m = PodsRx.Match(id);
+                    if (!m.Success) continue;
+                    string mac = m.Groups[2].Value.ToUpperInvariant();
+                    if (list.Any(p => p.Mac == mac)) continue;
+                    string name = (o["Name"] as string) ?? "AirPods";
+                    list.Add(new PairedPods { Mac = mac, Model = m.Groups[1].Value.ToUpperInvariant(), Name = name });
+                }
+        }
+        catch { }
+        return list;
+    }
+
+    // The USB Bluetooth radio, for the "is this tested?" note. Null when there is no USB radio.
+    public static string BluetoothVendor(out bool tested, out bool isUsb)
+    {
+        tested = false; isUsb = false;
+        try
+        {
+            using (var s = new ManagementObjectSearcher("SELECT DeviceID, Name FROM Win32_PnPEntity WHERE PNPClass = 'Bluetooth'"))
+                foreach (ManagementObject o in s.Get())
+                {
+                    string id = (o["DeviceID"] as string) ?? "";
+                    Match m = Regex.Match(id, @"^USB\\VID_([0-9A-F]{4})&PID_([0-9A-F]{4})", RegexOptions.IgnoreCase);
+                    if (!m.Success) continue;
+                    isUsb = true;
+                    string vid = m.Groups[1].Value.ToUpperInvariant();
+                    if (vid == "8087") { tested = true; return "Intel"; }
+                    if (vid == "0BDA") return "Realtek";
+                    if (vid == "0E8D") return "MediaTek";
+                    if (vid == "0CF3" || vid == "0489" || vid == "04CA" || vid == "13D3") return "Qualcomm/Atheros";
+                    return "USB adapter " + vid + ":" + m.Groups[2].Value.ToUpperInvariant();
+                }
+        }
+        catch { }
+        return null;
+    }
+
+    public static bool ServiceInstalled() { return ServiceExists(SetupInfo.ServiceName); }
+
+    public static bool ServiceExists(string name)
+    {
+        try { return ServiceController.GetServices().Any(s => s.ServiceName.Equals(name, StringComparison.OrdinalIgnoreCase)); }
+        catch { return false; }
+    }
+
+    // Anything left from the AirPodsBar days that needs admin rights to remove.
+    public static bool OldInstall()
+    {
+        return ServiceExists(SetupInfo.OldServiceName) || SetupInfo.OldTasks.Any(TaskExists) || Directory.Exists(SetupInfo.OldProgramFilesDir);
+    }
+
+    public static bool TaskExists(string name)
+    {
+        try { return Run.Quiet("schtasks.exe", "/query /tn \"" + name + "\"") == 0; }
+        catch { return false; }
+    }
+}
+
+// ------------------------------------------------------------------ helpers
+static class Run
+{
+    public static int Quiet(string exe, string args)
+    {
+        string ignored;
+        return Capture(exe, args, out ignored, 60000);
+    }
+
+    public static int Capture(string exe, string args, out string output, int timeoutMs)
+    {
+        var psi = new ProcessStartInfo(exe, args)
+        {
+            UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardOutput = true, RedirectStandardError = true,
+            StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
+        };
+        var sb = new StringBuilder();
+        using (var p = new Process { StartInfo = psi })
+        {
+            p.OutputDataReceived += (s, e) => { if (e.Data != null) lock (sb) sb.AppendLine(e.Data); };
+            p.ErrorDataReceived += (s, e) => { if (e.Data != null) lock (sb) sb.AppendLine(e.Data); };
+            p.Start(); p.BeginOutputReadLine(); p.BeginErrorReadLine();
+            if (!p.WaitForExit(timeoutMs)) { try { p.Kill(); } catch { } output = sb + "(timed out)"; return -1; }
+            p.WaitForExit();
+            output = sb.ToString();
+            return p.ExitCode;
+        }
+    }
+
+    public static void Extract(string resource, string path)
+    {
+        using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream(resource))
+        {
+            if (s == null) throw new InvalidOperationException("missing resource " + resource);
+            string tmp = path + ".new";
+            using (var f = File.Create(tmp)) s.CopyTo(f);
+            if (File.Exists(path)) File.Delete(path);
+            File.Move(tmp, path);
+        }
+    }
+
+    public static void Shortcut(string link, string target, string args, string workDir, string description)
+    {
+        Type t = Type.GetTypeFromProgID("WScript.Shell");
+        dynamic shell = Activator.CreateInstance(t);
+        dynamic sc = shell.CreateShortcut(link);
+        sc.TargetPath = target;
+        sc.Arguments = args;
+        sc.WorkingDirectory = workDir;
+        sc.Description = description;
+        sc.IconLocation = target + ",0";
+        sc.Save();
+    }
+
+    public static void StopApp()
+    {
+        foreach (string name in new[] { "PodPC", "AirPodsBar" })
+            foreach (var p in Process.GetProcessesByName(name))
+                try { p.Kill(); p.WaitForExit(5000); } catch { }
+    }
+
+    // Runs this setup elevated with the given arguments; returns its exit code, or null if the UAC prompt was declined.
+    public static int? Elevated(string args)
+    {
+        var psi = new ProcessStartInfo(Assembly.GetExecutingAssembly().Location, args) { UseShellExecute = true, Verb = "runas" };
+        try
+        {
+            using (var p = Process.Start(psi)) { p.WaitForExit(); return p.ExitCode; }
+        }
+        catch (System.ComponentModel.Win32Exception e)
+        {
+            if (e.NativeErrorCode == 1223) return null;   // ERROR_CANCELLED: the user said no
+            throw;
+        }
+    }
+
+    public static string AdminLogTail(int lines)
+    {
+        try
+        {
+            var all = File.ReadAllLines(SetupInfo.AdminLog);
+            return string.Join("\r\n", all.Skip(Math.Max(0, all.Length - lines)));
+        }
+        catch { return "(no log)"; }
+    }
+}
+
+// ------------------------------------------------------------------ the elevated half
+static class AdminTasks
+{
+    static StreamWriter log;
+
+    static void Log(string s)
+    {
+        if (log != null) { log.WriteLine(DateTime.Now.ToString("HH:mm:ss") + "  " + s); log.Flush(); }
+    }
+
+    static bool IsElevated()
+    {
+        using (var id = WindowsIdentity.GetCurrent()) return new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator);
+    }
+
+    static string Arg(string[] args, string name)
+    {
+        int i = Array.IndexOf(args, name);
+        return i >= 0 && i + 1 < args.Length ? args[i + 1] : null;
+    }
+
+    public static int Execute(string[] args)
+    {
+        if (!IsElevated()) return 5;
+        try
+        {
+            Directory.CreateDirectory(SetupInfo.ProgramFilesDir);   // inherits Program Files' ACL: only admins can write
+            log = new StreamWriter(SetupInfo.AdminLog, true, Encoding.UTF8);
+            Log("---- PodPCSetup " + SetupInfo.Version + " " + string.Join(" ", args));
+            string mac = Arg(args, "--mac");
+            if (mac != null && !Regex.IsMatch(mac, "^[0-9A-F]{12}$")) { Log("bad --mac"); return 2; }
+
+            int m = MigrateOld();
+            if (m != 0) return m;
+            if (Array.IndexOf(args, "--admin-uninstall") >= 0) return Uninstall();
+
+            if (Array.IndexOf(args, "--handsfree") >= 0)
+            {
+                string sid = Arg(args, "--sid");
+                if (sid == null || mac == null || !Regex.IsMatch(sid, @"^S-1-5-21-[0-9-]+$")) { Log("hands-free needs --sid and --mac"); return 2; }
+                int r = HandsFree(sid, mac);
+                if (r != 0) return r;
+            }
+            if (Array.IndexOf(args, "--proxy") >= 0)
+            {
+                int r = Proxy(mac);
+                if (r != 0) return r;
+            }
+            Log("done");
+            return 0;
+        }
+        catch (Exception e) { Log("ERROR: " + e); return 1; }
+        finally { if (log != null) log.Dispose(); }
+    }
+
+    static int HandsFree(string sid, string mac)
+    {
+        string hfp = Path.Combine(SetupInfo.ProgramFilesDir, "hfp.exe");
+        Run.Extract("hfp.exe", hfp);
+        foreach (string state in new[] { "On", "Off" })
+        {
+            string xml =
+"<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n" +
+"<Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n" +
+"  <RegistrationInfo><Description>Lets PodPC switch the AirPods microphone (hands-free) " + state.ToLowerInvariant() + ". Runs only when PodPC asks.</Description></RegistrationInfo>\r\n" +
+"  <Principals><Principal id=\"Author\"><UserId>" + sid + "</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>\r\n" +
+"  <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>" +
+"<StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><ExecutionTimeLimit>PT1M</ExecutionTimeLimit><StartWhenAvailable>true</StartWhenAvailable></Settings>\r\n" +
+"  <Actions Context=\"Author\"><Exec><Command>\"" + hfp + "\"</Command><Arguments>" + state.ToLowerInvariant() + " " + mac + "</Arguments></Exec></Actions>\r\n" +
+"</Task>\r\n";
+            string file = Path.Combine(SetupInfo.ProgramFilesDir, "task-" + state + ".xml");
+            File.WriteAllText(file, xml, Encoding.Unicode);
+            string outp;
+            int r = Run.Capture("schtasks.exe", "/create /f /tn \"\\PodPC\\HandsFree " + state + "\" /xml \"" + file + "\"", out outp, 60000);
+            try { File.Delete(file); } catch { }
+            Log("schtasks HandsFree " + state + " -> " + r + " " + outp.Trim());
+            if (r != 0) return 10;
+        }
+        return 0;
+    }
+
+    static string FindUsbip()
+    {
+        foreach (string pf in new[] { Environment.GetEnvironmentVariable("ProgramW6432"), Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+                                      Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86) })
+        {
+            if (string.IsNullOrEmpty(pf)) continue;
+            string p = Path.Combine(pf, @"USBip\usbip.exe");
+            if (File.Exists(p)) return p;
+        }
+        return null;
+    }
+
+    static int Proxy(string mac)
+    {
+        if (FindUsbip() == null)
+        {
+            Log("usbip-win2 not found; installing with winget");
+            string outp;
+            int r;
+            try
+            {
+                r = Run.Capture("winget.exe", "install --id vadimgrn.usbip-win2 --exact --silent --accept-package-agreements --accept-source-agreements --disable-interactivity",
+                                out outp, 600000);
+            }
+            catch (Exception e) { outp = e.Message; r = -2; }
+            Log("winget -> " + r + "\r\n" + outp.Trim());
+            if (FindUsbip() == null) { Log("usbip-win2 is still missing"); return 20; }
+        }
+
+        // Extract next to the installed copy and let the service's own installer stop the old service and copy it into place.
+        string fresh = Path.Combine(SetupInfo.ProgramFilesDir, "PodPCProxy.setup.exe");
+        Run.Extract("PodPCProxy.exe", fresh);
+        string o2;
+        int rc = Run.Capture(fresh, "--install-service" + (mac != null ? " --mac " + mac : ""), out o2, 300000);
+        Log("AirPodsHci --install-service -> " + rc + "\r\n" + o2.Trim());
+        try { File.Delete(fresh); } catch { }
+        return rc == 0 ? 0 : 21;
+    }
+
+    // Removes the AirPodsBar-era service, tasks and Program Files folder. The old service must go first:
+    // it holds the Bluetooth adapter under a name the new one doesn't know, and its uninstaller restores the driver.
+    static int MigrateOld()
+    {
+        if (Probe.ServiceExists(SetupInfo.OldServiceName))
+        {
+            string old = Path.Combine(SetupInfo.OldProgramFilesDir, "AirPodsHci.exe");
+            if (!File.Exists(old)) { Log("old service installed but " + old + " is missing"); return 40; }
+            string outp;
+            int r = Run.Capture(old, "--uninstall-service", out outp, 300000);
+            Log("old AirPodsHci --uninstall-service -> " + r + "\r\n" + outp.Trim());
+            if (r != 0 || Probe.ServiceExists(SetupInfo.OldServiceName)) return 41;
+        }
+        foreach (string t in SetupInfo.OldTasks)
+            if (Probe.TaskExists(t)) Log("delete old task " + t + " -> " + Run.Quiet("schtasks.exe", "/delete /f /tn \"" + t + "\""));
+        Run.Quiet("schtasks.exe", "/delete /f /tn \"\\AirPodsBar\"");
+        if (Directory.Exists(SetupInfo.OldProgramFilesDir))
+        {
+            try { Directory.Delete(SetupInfo.OldProgramFilesDir, true); Log("removed " + SetupInfo.OldProgramFilesDir); }
+            catch (Exception e) { Log("could not remove " + SetupInfo.OldProgramFilesDir + ": " + e.Message); }
+        }
+        return 0;
+    }
+
+    static int Uninstall()
+    {
+        int rc = 0;
+        string hci = Path.Combine(SetupInfo.ProgramFilesDir, "PodPCProxy.exe");
+        if (Probe.ServiceInstalled())
+        {
+            if (!File.Exists(hci)) { Log("service installed but " + hci + " is missing"); return 30; }
+            string outp;
+            int r = Run.Capture(hci, "--uninstall-service", out outp, 300000);
+            Log("AirPodsHci --uninstall-service -> " + r + "\r\n" + outp.Trim());
+            if (r != 0) return 31;   // keep the files: the restore tool is in there
+        }
+        foreach (string t in new[] { SetupInfo.HfpTaskOn, SetupInfo.HfpTaskOff })
+            if (Probe.TaskExists(t)) Log("delete task " + t + " -> " + Run.Quiet("schtasks.exe", "/delete /f /tn \"" + t + "\""));
+        Run.Quiet("schtasks.exe", "/delete /f /tn \"\\PodPC\"");   // the empty folder, if Windows lets us
+
+        foreach (string f in new[] { "PodPCProxy.exe", "hfp.exe" })
+        {
+            string p = Path.Combine(SetupInfo.ProgramFilesDir, f);
+            try { if (File.Exists(p)) File.Delete(p); }
+            catch (Exception e) { Log("could not delete " + p + ": " + e.Message); rc = 32; }
+        }
+        Log("admin uninstall done (" + rc + ")");
+        return rc;
+    }
+}
+
+// ------------------------------------------------------------------ the window
+class SetupForm : Form
+{
+    readonly Label podsLabel = new Label(), btLabel = new Label(), status = new Label();
+    readonly ComboBox podsBox = new ComboBox();
+    readonly LinkLabel pairLink = new LinkLabel();
+    readonly CheckBox startup = new CheckBox(), mic = new CheckBox(), proxy = new CheckBox();
+    readonly Label proxyNote = new Label();
+    readonly Button install = new Button(), close = new Button();
+    List<PairedPods> pods = new List<PairedPods>();
+    bool serviceInstalled, busy, oldInstall;
+
+    static readonly Font Body = new Font("Segoe UI", 10f);
+    static readonly Font Small = new Font("Segoe UI", 9f);
+
+    public SetupForm()
+    {
+        Text = "PodPC " + SetupInfo.Version + " setup";
+        FormBorderStyle = FormBorderStyle.FixedDialog; MaximizeBox = false; MinimizeBox = false;
+        StartPosition = FormStartPosition.CenterScreen;
+        BackColor = Color.White; Font = Body;
+        AutoScaleMode = AutoScaleMode.Dpi; AutoScaleDimensions = new SizeF(96f, 96f);
+        ClientSize = new Size(560, 520);
+        try { Icon = Icon.ExtractAssociatedIcon(Assembly.GetExecutingAssembly().Location); } catch { }
+
+        int x = 28, w = 504, y = 24;
+        Add(new Label { Text = "PodPC", Font = new Font("Segoe UI Semibold", 20f), AutoSize = true, Location = new Point(x - 2, y) });
+        y += 46;
+        Add(new Label { Text = "AirPods that switch between your iPhone and this PC, like on a Mac.", ForeColor = Color.FromArgb(90, 90, 100), AutoSize = true, Location = new Point(x, y) });
+        y += 44;
+
+        podsLabel.SetBounds(x, y, w, 22); Add(podsLabel); y += 26;
+        podsBox.SetBounds(x, y, 300, 26); podsBox.DropDownStyle = ComboBoxStyle.DropDownList; Add(podsBox);
+        pairLink.SetBounds(x, y + 2, w, 22); pairLink.Text = "Open Bluetooth settings to pair them, then check again";
+        pairLink.LinkClicked += delegate { try { Process.Start("ms-settings:bluetooth"); } catch { } };
+        Add(pairLink);
+        var again = new LinkLabel { Text = "Check again", AutoSize = true, Location = new Point(x + 320, y + 4) };
+        again.LinkClicked += delegate { Detect(); };
+        Add(again);
+        y += 44;
+
+        startup.Text = "Start PodPC when I sign in"; startup.Checked = true; startup.SetBounds(x, y, w, 26); Add(startup); y += 32;
+        mic.Text = "Use the AirPods microphone for calls (Teams, Zoom, Discord...)"; mic.Checked = true; mic.SetBounds(x, y, w, 26); Add(mic); y += 32;
+        proxy.Text = "Mac-style hand-over: \u201CMoved to Mac\u201D, noise control, 1-second switching";
+        proxy.SetBounds(x, y, w, 26); Add(proxy); y += 28;
+        proxyNote.SetBounds(x + 20, y, w - 20, 74); proxyNote.Font = Small; proxyNote.ForeColor = Color.FromArgb(95, 95, 105); Add(proxyNote); y += 80;
+        btLabel.SetBounds(x + 20, y, w - 20, 20); btLabel.Font = Small; Add(btLabel); y += 30;
+
+        status.SetBounds(x, y, w, 64); status.ForeColor = Color.FromArgb(40, 40, 48); Add(status);
+
+        close.Text = "Cancel"; close.SetBounds(560 - 28 - 110, 520 - 24 - 34, 110, 34); close.Click += delegate { if (!busy) Close(); }; Add(close);
+        install.Text = "Install"; install.SetBounds(560 - 28 - 110 - 10 - 130, 520 - 24 - 34, 130, 34); install.Click += delegate { Start(); }; Add(install);
+        AcceptButton = install; CancelButton = close;
+
+        mic.CheckedChanged += delegate { UpdateNotes(); };
+        proxy.CheckedChanged += delegate { UpdateNotes(); };
+        Detect();
+    }
+
+    void Add(Control c) { Controls.Add(c); }
+
+    void Detect()
+    {
+        pods = Probe.FindAirPods();
+        oldInstall = Probe.OldInstall();
+        podsBox.Items.Clear();
+        foreach (var p in pods) podsBox.Items.Add(p);
+        if (pods.Count > 0)
+        {
+            podsLabel.Text = pods.Count == 1 ? "Your AirPods:" : "Which AirPods? (" + pods.Count + " are paired)";
+            podsBox.SelectedIndex = 0; podsBox.Visible = true; pairLink.Visible = false;
+        }
+        else
+        {
+            podsLabel.Text = "No AirPods are paired with this PC yet.";
+            podsBox.Visible = false; pairLink.Visible = true;
+        }
+
+        serviceInstalled = Probe.ServiceInstalled() || Probe.ServiceExists(SetupInfo.OldServiceName);
+        bool tested, usb;
+        string vendor = Probe.BluetoothVendor(out tested, out usb);
+        if (serviceInstalled)
+        {
+            proxy.Checked = true;
+            btLabel.Text = "Already installed on this PC: setup will update it.";
+            btLabel.ForeColor = Color.FromArgb(40, 130, 60);
+        }
+        else if (!usb)
+        {
+            proxy.Checked = false; proxy.Enabled = false;
+            btLabel.Text = "Not available: this PC's Bluetooth adapter isn't a USB device.";
+            btLabel.ForeColor = Color.FromArgb(150, 90, 0);
+        }
+        else
+        {
+            proxy.Checked = tested;
+            btLabel.Text = "Your Bluetooth: " + vendor + (tested ? " (tested)" : " (not tested yet: please report how it goes)");
+            btLabel.ForeColor = tested ? Color.FromArgb(40, 130, 60) : Color.FromArgb(150, 90, 0);
+        }
+        install.Enabled = pods.Count > 0;
+        if (pods.Count == 0) status.Text = "Pair your AirPods with Windows first: open the case next to the PC, hold the button on the back until the light flashes white, and add them in Bluetooth settings.";
+        else status.Text = "";
+        UpdateNotes();
+    }
+
+    void UpdateNotes()
+    {
+        proxyNote.Text = "Runs your Bluetooth adapter through a small local proxy so Windows can talk to the AirPods in Apple's own protocol. "
+            + "Installs usbip-win2 (open source) and a Windows service. No kernel driver or Test Mode; uninstalling puts your original Bluetooth driver back.";
+        bool admin = mic.Checked || proxy.Checked || oldInstall;
+        install.Text = admin ? "Install\u2026" : "Install";
+        if (!busy && pods.Count > 0)
+            status.Text = admin ? "Windows will ask for permission once, for the options that change system settings." : "";
+    }
+
+    void Say(string s) { if (InvokeRequired) BeginInvoke(new Action<string>(Say), s); else status.Text = s; }
+
+    void Start()
+    {
+        if (busy || pods.Count == 0) return;
+        var p = (PairedPods)podsBox.SelectedItem;
+        bool wantStartup = startup.Checked, wantMic = mic.Checked, wantProxy = proxy.Checked && proxy.Enabled;
+        busy = true; install.Enabled = false; close.Enabled = false;
+        foreach (Control c in Controls) if (c is CheckBox || c is ComboBox || c is LinkLabel) c.Enabled = false;
+        UseWaitCursor = true;
+
+        new Thread(() =>
+        {
+            var done = new List<string>(); var problems = new List<string>();
+            try
+            {
+                Say("Installing PodPC\u2026");
+                Installer.InstallUser(p, wantStartup);
+                done.Add("PodPC installed");
+
+                if (wantMic || wantProxy || oldInstall)
+                {
+                    Say(wantProxy ? "Setting up Mac-style hand-over. Your Bluetooth devices will reconnect in a few seconds\u2026" : "Setting up the microphone\u2026");
+                    string sid;
+                    using (var id = WindowsIdentity.GetCurrent()) sid = id.User.Value;
+                    string a = "--admin --mac " + p.Mac + " --sid " + sid + (wantMic ? " --handsfree" : "") + (wantProxy ? " --proxy" : "");
+                    int? rc = Run.Elevated(a);
+                    if (rc == null) problems.Add("You declined the permission prompt, so the microphone and hand-over options weren't set up. Run setup again to add them.");
+                    else if (rc == 0) { if (wantMic) done.Add("microphone for calls"); if (wantProxy) done.Add("Mac-style hand-over"); }
+                    else problems.Add(AdminProblem(rc.Value) + "\r\n\r\nDetails:\r\n" + Run.AdminLogTail(12));
+                }
+
+                Installer.Launch(p);
+                Say(problems.Count == 0 ? "Done: " + string.Join(", ", done) + ".\r\nPodPC is in the system tray (click ^ by the clock if you can't see it)." : "Installed, with a problem:");
+            }
+            catch (Exception e) { problems.Add(e.Message); Say("Setup failed."); }
+
+            BeginInvoke(new Action(() =>
+            {
+                UseWaitCursor = false; busy = false;
+                close.Text = "Close"; close.Enabled = true; AcceptButton = close;
+                if (problems.Count > 0)
+                    MessageBox.Show(this, string.Join("\r\n\r\n", problems), "PodPC setup", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }));
+        }) { IsBackground = true }.Start();
+    }
+
+    static string AdminProblem(int rc)
+    {
+        switch (rc)
+        {
+            case 10: return "The microphone option couldn't be set up.";
+            case 20: return "usbip-win2 couldn't be installed automatically. Install it from https://github.com/vadimgrn/usbip-win2/releases, then run setup again.";
+            case 21: return "The hand-over service couldn't start. Your Bluetooth has been put back as it was. The details below will help if you report it on GitHub.";
+            case 40:
+            case 41: return "The old AirPodsBar hand-over service couldn't be removed, so nothing else was changed. Your Bluetooth is as it was.";
+            default: return "Something went wrong in the admin step (code " + rc + ").";
+        }
+    }
+}
+
+// ------------------------------------------------------------------ the per-user half
+static class Installer
+{
+    public static void InstallUser(PairedPods p, bool startup)
+    {
+        Run.StopApp();
+        Thread.Sleep(400);
+        Directory.CreateDirectory(SetupInfo.AppDir);
+        Run.Extract("PodPC.exe", SetupInfo.AppExe);
+        Run.Extract("hfp.exe", Path.Combine(SetupInfo.AppDir, "hfp.exe"));
+        foreach (string doc in new[] { "README.md", "LICENSE", "THIRD-PARTY-NOTICES.md" })
+            try { Run.Extract(doc, Path.Combine(SetupInfo.AppDir, doc)); } catch { }
+
+        string self = Assembly.GetExecutingAssembly().Location;
+        if (!string.Equals(Path.GetFullPath(self), Path.GetFullPath(SetupInfo.SetupCopy), StringComparison.OrdinalIgnoreCase))
+            File.Copy(self, SetupInfo.SetupCopy, true);
+
+        string args = "--mac " + p.Mac + " --model " + p.Model;
+        Run.Shortcut(SetupInfo.StartMenuLink, SetupInfo.AppExe, args + " --show", SetupInfo.AppDir, "AirPods battery and iPhone/PC switching");
+        try { File.Delete(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Startup), "AirPods AutoSwitch.lnk")); } catch { }
+        try { File.Delete(SetupInfo.OldStartupLink); } catch { }
+        try { File.Delete(Path.Combine(SetupInfo.AppDir, "AirPodsBar.exe")); } catch { }
+        if (startup) Run.Shortcut(SetupInfo.StartupLink, SetupInfo.AppExe, args, SetupInfo.AppDir, "AirPods battery popup and iPhone/PC auto-switching");
+        else try { File.Delete(SetupInfo.StartupLink); } catch { }
+
+        using (RegistryKey k = Registry.CurrentUser.CreateSubKey(SetupInfo.UninstallKey))
+        {
+            k.SetValue("DisplayName", SetupInfo.Product);
+            k.SetValue("DisplayVersion", SetupInfo.Version);
+            k.SetValue("Publisher", SetupInfo.Publisher);
+            k.SetValue("DisplayIcon", SetupInfo.AppExe + ",0");
+            k.SetValue("InstallLocation", SetupInfo.AppDir);
+            k.SetValue("UninstallString", "\"" + SetupInfo.SetupCopy + "\" --uninstall");
+            k.SetValue("QuietUninstallString", "\"" + SetupInfo.SetupCopy + "\" --uninstall --quiet");
+            k.SetValue("URLInfoAbout", SetupInfo.Url);
+            k.SetValue("HelpLink", SetupInfo.Url + "/issues");
+            k.SetValue("InstallDate", DateTime.Now.ToString("yyyyMMdd"));
+            k.SetValue("NoModify", 1, RegistryValueKind.DWord);
+            k.SetValue("NoRepair", 1, RegistryValueKind.DWord);
+            long kb = 0;
+            foreach (string f in Directory.GetFiles(SetupInfo.AppDir)) kb += new FileInfo(f).Length / 1024;
+            k.SetValue("EstimatedSize", (int)kb, RegistryValueKind.DWord);
+        }
+    }
+
+    public static void Launch(PairedPods p)
+    {
+        Process.Start(new ProcessStartInfo(SetupInfo.AppExe, "--mac " + p.Mac + " --model " + p.Model + " --show") { WorkingDirectory = SetupInfo.AppDir, UseShellExecute = false });
+    }
+
+    public static int Uninstall(bool quiet)
+    {
+        if (!quiet && MessageBox.Show("Remove PodPC from this PC?\r\n\r\nIf Mac-style hand-over is installed, your original Bluetooth driver is put back first.",
+                "Uninstall PodPC", MessageBoxButtons.OKCancel, MessageBoxIcon.Question) != DialogResult.OK) return 1;
+
+        Run.StopApp();
+        bool needAdmin = Probe.ServiceInstalled() || Probe.TaskExists(SetupInfo.HfpTaskOn) || Probe.TaskExists(SetupInfo.HfpTaskOff)
+                         || File.Exists(Path.Combine(SetupInfo.ProgramFilesDir, "PodPCProxy.exe")) || Probe.OldInstall();
+        if (needAdmin)
+        {
+            int? rc = Run.Elevated("--admin --admin-uninstall");
+            if (rc != 0)
+            {
+                if (!quiet)
+                    MessageBox.Show(rc == null
+                        ? "Uninstall needs permission to remove the hand-over service and restore your Bluetooth driver. Nothing was removed."
+                        : "The hand-over service couldn't be removed cleanly, so PodPC was left installed (your Bluetooth restore tool is still in C:\\Program Files\\PodPC).\r\n\r\nDetails:\r\n" + Run.AdminLogTail(12),
+                        "Uninstall PodPC", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return 2;
+            }
+        }
+
+        foreach (string f in new[] { SetupInfo.StartupLink, SetupInfo.StartMenuLink, SetupInfo.OldStartupLink })
+            try { File.Delete(f); } catch { }
+        try { Registry.CurrentUser.DeleteSubKeyTree(SetupInfo.UninstallKey, false); } catch { }
+
+        // This program is running from the folder being removed, so a short-lived cmd deletes it after we exit.
+        string dir = SetupInfo.AppDir;
+        Process.Start(new ProcessStartInfo("cmd.exe", "/c ping -n 3 127.0.0.1 >nul & rmdir /s /q \"" + dir + "\"")
+            { CreateNoWindow = true, UseShellExecute = false, WorkingDirectory = Path.GetTempPath() });
+
+        if (!quiet)
+            MessageBox.Show("PodPC has been removed." + (needAdmin ? "\r\n\r\nusbip-win2 was left installed. Remove it from Settings \u203A Apps if nothing else uses it." : ""),
+                "Uninstall PodPC", MessageBoxButtons.OK, MessageBoxIcon.Information);
+        return 0;
+    }
+}
+
+static class SetupProgram
+{
+    [STAThread]
+    static int Main(string[] args)
+    {
+        if (Array.IndexOf(args, "--admin") >= 0) return AdminTasks.Execute(args);
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+        if (Array.IndexOf(args, "--uninstall") >= 0) return Installer.Uninstall(Array.IndexOf(args, "--quiet") >= 0);
+        int snap = Array.IndexOf(args, "--snapshot");   // for checking the layout: draw the window to a PNG and exit
+        if (snap >= 0 && snap + 1 < args.Length)
+        {
+            using (var f = new SetupForm())
+            {
+                f.StartPosition = FormStartPosition.Manual; f.Location = new Point(-4000, -4000); f.ShowInTaskbar = false;
+                f.Show(); Application.DoEvents(); Thread.Sleep(300); Application.DoEvents();
+                using (var bmp = new Bitmap(f.Width, f.Height)) { f.DrawToBitmap(bmp, new Rectangle(0, 0, f.Width, f.Height)); bmp.Save(args[snap + 1]); }
+            }
+            return 0;
+        }
+        Application.Run(new SetupForm());
+        return 0;
+    }
+}

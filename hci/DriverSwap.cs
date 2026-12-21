@@ -110,7 +110,7 @@ public static class DriverSwap
     public const string UsbipBusId = "1-1";
     public const int MaxStrikes = 3;
     public const long StrikeWindowSecs = 10 * 60;
-    public const string GuardName = @"Global\AirPodsBarHciProxy";
+    public const string GuardName = @"Global\PodPCProxy";
     const string BtCompatId = @"USB\Class_E0&SubClass_01&Prot_01";
     static readonly Regex InstanceIdRx = new Regex(@"^USB\\VID_([0-9A-F]{4})&PID_([0-9A-F]{4})(?:&[A-Z0-9_]+)*\\[A-Z0-9_&.\-]+$", RegexOptions.IgnoreCase);
     static readonly Regex InfNameRx = new Regex(@"^[A-Za-z0-9_\-]+\.inf$");
@@ -125,7 +125,7 @@ public static class DriverSwap
         {
             string pd = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
             if (string.IsNullOrEmpty(pd)) pd = @"C:\ProgramData";
-            return Path.Combine(pd, "AirPodsBar");
+            return Path.Combine(pd, "PodPC");
         }
     }
     public static string BackupPath { get { return Path.Combine(StateDir, "bt_driver_backup.txt"); } }
@@ -159,7 +159,7 @@ public static class DriverSwap
         catch (Exception e) { return path + ": " + e.Message; }
     }
 
-    // Creates/hardens %ProgramData%\AirPodsBar: SYSTEM + Administrators full, Users read (protected DACL).
+    // Creates/hardens %ProgramData%\PodPC: SYSTEM + Administrators full, Users read (protected DACL).
     public static void EnsureStateDir()
     {
         string dir = StateDir;
@@ -244,7 +244,7 @@ public static class DriverSwap
     {
         EnsureStateDir();
         var sb = new StringBuilder();
-        sb.Append("# AirPodsBar HCI proxy: original Bluetooth driver (written before any driver change)\r\n");
+        sb.Append("# PodPC HCI proxy: original Bluetooth driver (written before any driver change)\r\n");
         sb.Append("version=1\r\n");
         sb.Append("instance_id=").Append(Clean(b.InstanceId)).Append("\r\n");
         sb.Append("hardware_id=").Append(Clean(b.HardwareId)).Append("\r\n");
@@ -705,7 +705,7 @@ public static class DriverSwap
             catch (Exception r)
             {
                 throw new InvalidOperationException("WinUSB takeover failed (" + e.Message + ") AND the rollback failed (" + r.Message
-                    + "). Run AirPodsHci.exe --restore-bluetooth as Administrator.");
+                    + "). Run PodPCProxy.exe --restore-bluetooth as Administrator.");
             }
             throw new InvalidOperationException("WinUSB takeover failed (" + e.Message + "); " + rb);
         }
@@ -1194,7 +1194,7 @@ public static class ProcRunner
     }
 }
 
-// ---------------------------------------------------------------- AirPods audio (KS), from AirPodsBar.cs
+// ---------------------------------------------------------------- AirPods audio (KS), from PodPC.cs
 // Disconnects the AirPods' Bluetooth audio cleanly (KSPROPSETID_BtAudio {7FA06C40-...}, id 1) so the audio
 // stack lets go of the Bluetooth handles before the driver switch.
 public static class BtAudio

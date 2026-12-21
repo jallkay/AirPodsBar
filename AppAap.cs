@@ -1,4 +1,4 @@
-// AirPodsBar: the AAP side of the app (only active while the AirPodsHci service is running).
+// PodPC: the AAP side of the app (only active while the PodPCProxy service is running).
 //
 // With the service, this PC speaks Apple's AirPods protocol and, with Apple's vendor id in its Bluetooth
 // Device ID, the AirPods stay connected to the iPhone AND this PC at once ("two-host" mode, like a Mac).
@@ -59,7 +59,7 @@ partial class App
         link.Log += s => Log(s);
         link.ServiceUp += up => ui.BeginInvoke(new Action(() =>
         {
-            Log(up ? "AirPodsHci service connected" : "AirPodsHci service gone (BLE-only mode)");
+            Log(up ? "PodPCProxy service connected" : "PodPCProxy service gone (BLE-only mode)");
             if (!up) { aap.OwnsConnection = -1; keysRequested = false; }
             RefreshTray(); if (popup.IsVisible) RenderPopup();
         }));

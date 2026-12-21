@@ -1,4 +1,4 @@
-// Glass.cs - Apple-style "Liquid Glass" card for AirPodsBar.
+// Glass.cs - Apple-style "Liquid Glass" card for PodPC.
 //
 // The screen behind the card is captured (the card is excluded from capture), then in one pass
 // on a worker thread: blurred, refracted at the rim like the bevel of a lens (with slight

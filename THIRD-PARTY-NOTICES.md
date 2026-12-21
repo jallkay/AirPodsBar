@@ -39,7 +39,7 @@ SOFTWARE.
 ## Protocol references (no code used)
 
 These projects documented the AirPods' Bluetooth messages through their own reverse engineering.
-AirPodsBar implements the same wire formats in its own code; no source code was copied from them.
+PodPC implements the same wire formats in its own code; no source code was copied from them.
 
 - LibrePods: https://github.com/librepods-org/librepods (GPL-3.0)
 - AirPodsDesktop: https://github.com/SpriteOvO/AirPodsDesktop (GPL-3.0)
@@ -48,5 +48,5 @@ AirPodsBar implements the same wire formats in its own code; no source code was 
 - ToothTray: https://github.com/m2jean/ToothTray (BSD-2-Clause)
 - easy-handoff: https://github.com/tattsun/easy-handoff (MIT)
 
-AirPods, iPhone and Mac are trademarks of Apple Inc. AirPodsBar is an independent project and is not
+AirPods, iPhone and Mac are trademarks of Apple Inc. PodPC is an independent project and is not
 affiliated with, endorsed or sponsored by Apple.

@@ -1,5 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 640" font-family="-apple-system, 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif">
-  <title>How AirPodsBar lets AirPods hand over between an iPhone and a Windows PC</title>
+  <title>How PodPC lets AirPods hand over between an iPhone and a Windows PC</title>
   <defs>
     <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#8e8e93"/></marker>
     <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#0071e3"/></marker>
@@ -26,10 +26,10 @@
   <!-- PC -->
   <rect x="560" y="40" width="600" height="560" rx="28" fill="#fff" stroke="#d2d2d7" stroke-width="2"/>
   <text x="590" y="80" font-size="22" font-weight="600" fill="#1d1d1f">Windows PC</text>
-  <text x="1130" y="80" text-anchor="end" font-size="13" fill="#6e6e73">no driver · no Test Mode · Secure Boot on</text>
+  <text x="1130" y="80" text-anchor="end" font-size="13" fill="#6e6e73">no kernel driver · no Test Mode · Secure Boot on</text>
 
   <rect x="590" y="100" width="260" height="70" rx="16" fill="#e8f2ff"/>
-  <text x="610" y="130" font-size="17" font-weight="600" fill="#0b4f9c">AirPodsBar app</text>
+  <text x="610" y="130" font-size="17" font-weight="600" fill="#0b4f9c">PodPC app</text>
   <text x="610" y="152" font-size="13" fill="#0b4f9c">when to switch · popup · media</text>
 
   <rect x="870" y="100" width="260" height="70" rx="16" fill="#f2f2f7"/>
@@ -43,7 +43,7 @@
 
   <!-- proxy -->
   <rect x="590" y="286" width="540" height="200" rx="18" fill="#fff" stroke="#0071e3" stroke-width="2.5"/>
-  <text x="612" y="318" font-size="18" font-weight="600" fill="#0071e3">AirPodsHci proxy service</text>
+  <text x="612" y="318" font-size="18" font-weight="600" fill="#0071e3">PodPCProxy service</text>
   <text x="1110" y="318" text-anchor="end" font-size="12" fill="#6e6e73">every Bluetooth packet passes through</text>
   <g font-size="14" fill="#1d1d1f">
     <rect x="610" y="336" width="160" height="132" rx="12" fill="#f5f9ff"/>

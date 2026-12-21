@@ -1,4 +1,4 @@
-// Audio.cs - output routing and media control for AirPodsBar.
+// Audio.cs - output routing and media control for PodPC.
 //   AudioRouting: find the AirPods' stereo (A2DP) output, make it the Windows default,
 //                 mute/unmute an output, and get told the instant an output appears/disappears.
 //   MediaCtl:     pause / resume whatever is playing, via Windows' media sessions (the same
@@ -330,7 +330,7 @@ static class HandsFree
     // so no prompt appears mid-call. Falls back to an admin prompt if they're missing.
     public static string Switch(bool on, string mac, string dir)
     {
-        string task = on ? "\\AirPodsBar\\HandsFree On" : "\\AirPodsBar\\HandsFree Off";
+        string task = on ? "\\PodPC\\HandsFree On" : "\\PodPC\\HandsFree Off";
         var psi = new System.Diagnostics.ProcessStartInfo("schtasks.exe", "/run /tn \"" + task + "\"")
         { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
         using (var p = System.Diagnostics.Process.Start(psi))

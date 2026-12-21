@@ -1,6 +1,6 @@
-# AirPodsHci: AirPods protocol proxy for the PC's own Bluetooth radio
+# PodPCProxy: AirPods protocol proxy for the PC's own Bluetooth radio
 
-`AirPodsHci.exe` lets AirPodsBar talk AAP (Apple's accessory protocol: noise-control modes, ear detection,
+`PodPCProxy.exe` lets PodPC talk AAP (Apple's accessory protocol: noise-control modes, ear detection,
 the "Moved to ..." handover between iPhone and PC, Device ID based two-host mode) to the AirPods through
 the PC's **own** Bluetooth adapter. It needs no new driver, no test signing, no BIOS or Secure Boot change:
 
@@ -22,53 +22,53 @@ From an elevated prompt:
 
 ```
 build-hci.cmd
-AirPodsHci.exe --status                  (read-only: adapter, backup, AirPods, usbip, service, self-tests)
-AirPodsHci.exe --install-service [--mac A1B2C3D4E5F6]
+PodPCProxy.exe --status                  (read-only: adapter, backup, AirPods, usbip, service, self-tests)
+PodPCProxy.exe --install-service [--mac A1B2C3D4E5F6]
 ```
 
-`--install-service` copies the exe to `%ProgramFiles%\AirPodsBar\` (a folder normal users can't write to,
-because the service runs as SYSTEM), creates the service **AirPodsBarHci** and starts it. The service is set up as:
+`--install-service` copies the exe to `%ProgramFiles%\PodPC\` (a folder normal users can't write to,
+because the service runs as SYSTEM), creates the service **PodPCProxy** and starts it. The service is set up as:
 - delayed automatic start,
-- failure actions restart (4 s), restart (12 s), then run `AirPodsHci.exe --restore-bluetooth`, reset after 10 min,
+- failure actions restart (4 s), restart (12 s), then run `PodPCProxy.exe --restore-bluetooth`, reset after 10 min,
 - a 60 s pre-shutdown window, so the radio is put back on its own driver **before** Windows shuts down or restarts,
 - a trigger start when this adapter appears on WinUSB (only after an unclean stop, e.g. a power cut), so Bluetooth is
   repaired seconds after boot instead of after the delayed start.
 
 If several AirPods are paired, the connected ones are used; pass `--mac` to pick.
 
-To try it without the service: `AirPodsHci.exe --run-console --auto-takeover` (Ctrl+C restores Bluetooth).
+To try it without the service: `PodPCProxy.exe --run-console --auto-takeover` (Ctrl+C restores Bluetooth).
 
 ## Uninstall
 
 ```
-AirPodsHci.exe --uninstall-service
+PodPCProxy.exe --uninstall-service
 ```
 
 This stops the service (which restores Bluetooth), verifies the native driver, then deletes the service.
 If Bluetooth can't be verified, the service is kept (set to manual start) and you're told what to do.
-`%ProgramFiles%\AirPodsBar` and `%ProgramData%\AirPodsBar` (backup + log) are left; delete them if you like.
+`%ProgramFiles%\PodPC` and `%ProgramData%\PodPC` (backup + log) are left; delete them if you like.
 
 ## Emergency restore (Bluetooth not working)
 
 Use a wired or built-in keyboard and run in an **elevated** prompt:
 
 ```
-"%ProgramFiles%\AirPodsBar\AirPodsHci.exe" --restore-bluetooth
+"%ProgramFiles%\PodPC\PodPCProxy.exe" --restore-bluetooth
 ```
 
 - It stops the service first, if it is running.
-- If it says another proxy is running, press Ctrl+C in that console, or end `AirPodsHci.exe` in Task Manager.
+- If it says another proxy is running, press Ctrl+C in that console, or end `PodPCProxy.exe` in Task Manager.
   `--force` skips that check; use it only for a hung process.
 - With no backup file, it still repairs any physical Bluetooth radio left on WinUSB or with no driver.
 - Exit code 3 means Windows needs a restart to finish. Restart and the original driver loads.
 
 Last resort without the exe: Device Manager -> the adapter (under "Universal Serial Bus devices" while on WinUSB) ->
 Uninstall device (do **not** tick "delete the driver") -> Action -> Scan for hardware changes. Or in an elevated prompt:
-`pnputil /remove-device "<instance id from %ProgramData%\AirPodsBar\bt_driver_backup.txt>"` then `pnputil /scan-devices`.
+`pnputil /remove-device "<instance id from %ProgramData%\PodPC\bt_driver_backup.txt>"` then `pnputil /scan-devices`.
 
 ## How safety works
 
-- **Backup first.** `%ProgramData%\AirPodsBar\bt_driver_backup.txt` (`key=value` lines: instance ID, original service,
+- **Backup first.** `%ProgramData%\PodPC\bt_driver_backup.txt` (`key=value` lines: instance ID, original service,
   INF, INF section, provider, version, strikes) is written durably (write-through plus an atomic rename) **before** any
   driver change. The folder is SYSTEM + Administrators full, Users read; a folder owned by anyone else, or a link, is refused.
 - **Read-only preflight.** Nothing is changed until the adapter, AirPods, usbip-win2, `--receive-mode` support,
@@ -101,9 +101,9 @@ Uninstall device (do **not** tick "delete the driver") -> Action -> Scan for har
   exception (the handler detaches and restores before the process dies), a process kill (SCM restarts the service,
   which restores at start; the third crash runs `--restore-bluetooth`), and a power cut (restored at next boot by the
   trigger or delayed start).
-- **One at a time.** The `Global\AirPodsBarHciProxy` guard stops a second proxy or restore from fighting a live one.
+- **One at a time.** The `Global\PodPCProxy` guard stops a second proxy or restore from fighting a live one.
 
-## Pipe protocol (`\\.\pipe\AirPodsBarHci`)
+## Pipe protocol (`\\.\pipe\PodPCProxy`)
 
 UTF-8, one message per line. Access is limited to SYSTEM, Administrators and interactive users; remote clients are
 rejected; the server holds the first pipe instance so the name can't be squatted. Clients that fall behind
@@ -133,7 +133,7 @@ itself when the user switches, so a link-up never steals the AirPods from the iP
 
 `Contracts.cs` (shared interfaces), `DriverSwap.cs` (driver switch, backup, restore, usbip helpers),
 `HciService.cs` (modes, supervisor, pipe server, service host, install), `WinUsbHost.cs`, `UsbIpServer.cs`,
-`L2capMitm.cs`, `SdpDid.cs`. Build: `build-hci.cmd` (the C# 5 compiler that ships with Windows; output `AirPodsHci.exe`, x64).
+`L2capMitm.cs`, `SdpDid.cs`. Build: `build-hci.cmd` (the C# 5 compiler that ships with Windows; output `PodPCProxy.exe`, x64).
 
 ## Credits
 

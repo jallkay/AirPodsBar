@@ -1,23 +1,24 @@
-# Installs AirPodsBar to %USERPROFILE%\.airpods-autoswitch\app, starts it at login (Startup
+# Installs PodPC to %USERPROFILE%\.airpods-autoswitch\app, starts it at login (Startup
 # shortcut) and starts it now. Run build.cmd first. Re-run after rebuilding.
-# Uninstall: tray icon > Quit, delete "AirPods" from shell:startup, delete %USERPROFILE%\.airpods-autoswitch
+# Uninstall: tray icon > Quit, delete "PodPC" from shell:startup, delete %USERPROFILE%\.airpods-autoswitch
 # -Mac picks which paired AirPods to use (Bluetooth address, no colons); otherwise the one already
 # configured, else the first paired AirPods found.
 param([string]$Mac = '')
 $ErrorActionPreference = 'Stop'
 $src = $PSScriptRoot
 $app = Join-Path $env:USERPROFILE '.airpods-autoswitch\app'
-if (-not (Test-Path (Join-Path $src 'AirPodsBar.exe'))) { throw 'Run build.cmd first' }
+if (-not (Test-Path (Join-Path $src 'PodPC.exe'))) { throw 'Run build.cmd first' }
 
 # stop the running copy and the older Python version
-Get-Process AirPodsBar -ErrorAction SilentlyContinue | Stop-Process -Force
+Get-Process PodPC, AirPodsBar -ErrorAction SilentlyContinue | Stop-Process -Force   # AirPodsBar: the name before the rename
 Get-CimInstance Win32_Process -Filter "Name='pythonw.exe'" |
   Where-Object { $_.CommandLine -like '*autoswitch.py*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
 Start-Sleep -Milliseconds 500
 
 New-Item -ItemType Directory -Force $app | Out-Null
-Copy-Item (Join-Path $src 'AirPodsBar.exe') $app -Force
+Copy-Item (Join-Path $src 'PodPC.exe') $app -Force
 Copy-Item (Join-Path $src 'hfp.exe') $app -Force
+Remove-Item (Join-Path $app 'AirPodsBar.exe') -ErrorAction SilentlyContinue
 
 $cfg = Join-Path $app 'settings.txt'
 $pods = @(Get-PnpDevice -ErrorAction SilentlyContinue | ForEach-Object {
@@ -34,8 +35,9 @@ $args0 = "--mac $Mac --model $model"
 
 $startup = [Environment]::GetFolderPath('Startup')
 Remove-Item (Join-Path $startup 'AirPods AutoSwitch.lnk') -ErrorAction SilentlyContinue   # old Python launcher
-$exe = Join-Path $app 'AirPodsBar.exe'
-$sh = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $startup 'AirPods.lnk'))
+Remove-Item (Join-Path $startup 'AirPods.lnk') -ErrorAction SilentlyContinue              # before the PodPC rename
+$exe = Join-Path $app 'PodPC.exe'
+$sh = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $startup 'PodPC.lnk'))
 $sh.TargetPath = $exe
 $sh.Arguments = $args0
 $sh.WorkingDirectory = $app
@@ -45,5 +47,5 @@ $sh.Save()
 Start-Process -FilePath $exe -ArgumentList "$args0 --show" -WorkingDirectory $app
 Start-Sleep 3
 "Installed: $exe"
-"Running: " + [bool](Get-Process AirPodsBar -ErrorAction SilentlyContinue)
-"Startup shortcut: " + (Join-Path $startup 'AirPods.lnk')
+"Running: " + [bool](Get-Process PodPC -ErrorAction SilentlyContinue)
+"Startup shortcut: " + (Join-Path $startup 'PodPC.lnk')

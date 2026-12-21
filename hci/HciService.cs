@@ -1,13 +1,13 @@
 // Ported from Gumko/airpods-native-win (MIT), crates/airpods-hci-service/src/main.rs, scm.rs and ipc_server.rs
 // (paired-AirPods discovery from crates/airpods-transport/src/pnp.rs; service setup from scripts/service.ps1).
 //
-// AirPodsHci.exe: the HCI proxy host.
+// PodPCProxy.exe: the HCI proxy host.
 //   --status                          read-only report (adapter, backup, AirPods, usbip-win2, service, self-tests)
 //   --selftest                        pure in-memory self-tests
 //   --restore-bluetooth [--force]     put the Bluetooth adapter back on its original driver (Administrator)
 //   --run-console [--auto-takeover] [--mac XXXXXXXXXXXX]   run the proxy in this console (Ctrl+C restores)
 //   --service [--mac ...]             Windows service entry point (SCM only)
-//   --install-service [--mac ...]     install + start service "AirPodsBarHci" (Administrator)
+//   --install-service [--mac ...]     install + start service "PodPCProxy" (Administrator)
 //   --uninstall-service               restore Bluetooth, then delete the service (Administrator)
 //
 // C# 5 only (csc from .NET Framework 4).
@@ -29,7 +29,7 @@ using Microsoft.Win32.SafeHandles;
 
 // ================================================================ logging
 // Never blocks the caller (sink callbacks run under the MITM lock): lines are queued and written by one
-// background thread to the console, %ProgramData%\AirPodsBar\hci.log and the pipe clients ("log <text>").
+// background thread to the console, %ProgramData%\PodPC\hci.log and the pipe clients ("log <text>").
 public static class HciLog
 {
     static readonly object gate = new object();
@@ -337,12 +337,12 @@ public static class HciAirPods
 }
 
 // ================================================================ named pipe server (ipc_server.rs)
-// \\.\pipe\AirPodsBarHci, UTF-8 lines. Interactive users + SYSTEM + Administrators; remote clients rejected.
+// \\.\pipe\PodPCProxy, UTF-8 lines. Interactive users + SYSTEM + Administrators; remote clients rejected.
 // Broadcasts never block: each client has a bounded queue and its own writer thread with a write timeout;
 // a client that falls behind is disconnected.
 public sealed class HciPipeServer : IHciSink
 {
-    public const string PipeName = "AirPodsBarHci";
+    public const string PipeName = "PodPCProxy";
     const int MaxClients = 16;
 
     readonly object gate = new object();
@@ -745,9 +745,9 @@ public sealed class HciPipeClient
 // ================================================================ the proxy host (main.rs)
 public static class HciProgram
 {
-    public const string ServiceName = "AirPodsBarHci";
-    public const string ServiceDisplay = "AirPodsBar Bluetooth proxy";
-    public const string ExeName = "AirPodsHci.exe";
+    public const string ServiceName = "PodPCProxy";
+    public const string ServiceDisplay = "PodPC Bluetooth proxy";
+    public const string ExeName = "PodPCProxy.exe";
     const int MaxSupervisorFailures = 3;
     const double HealthySessionSecs = 5;
 
@@ -817,16 +817,16 @@ public static class HciProgram
     static void Usage()
     {
         Console.WriteLine(
-            "AirPodsHci - AirPods AAP proxy for the PC's own Bluetooth radio (inbox WinUSB + usbip-win2;\n" +
+            "PodPCProxy - AirPods AAP proxy for the PC's own Bluetooth radio (inbox WinUSB + usbip-win2;\n" +
             "no test signing, no BIOS changes, Secure Boot stays on).\n\n" +
-            "  AirPodsHci --status                          read-only report\n" +
-            "  AirPodsHci --selftest                        in-memory self-tests\n" +
-            "  AirPodsHci --restore-bluetooth [--force]     put the Bluetooth adapter back on its own driver (Admin)\n" +
-            "  AirPodsHci --repair-bluetooth                remove WinUSB leftovers from the adapter and re-plug it (Admin)\n" +
-            "  AirPodsHci --run-console [--auto-takeover] [--mac XXXXXXXXXXXX]\n" +
+            "  PodPCProxy --status                          read-only report\n" +
+            "  PodPCProxy --selftest                        in-memory self-tests\n" +
+            "  PodPCProxy --restore-bluetooth [--force]     put the Bluetooth adapter back on its own driver (Admin)\n" +
+            "  PodPCProxy --repair-bluetooth                remove WinUSB leftovers from the adapter and re-plug it (Admin)\n" +
+            "  PodPCProxy --run-console [--auto-takeover] [--mac XXXXXXXXXXXX]\n" +
             "                                               run the proxy here; Ctrl+C restores Bluetooth (Admin)\n" +
-            "  AirPodsHci --install-service [--mac ...]     install + start the AirPodsBarHci service (Admin)\n" +
-            "  AirPodsHci --uninstall-service               restore Bluetooth, remove the service (Admin)\n\n" +
+            "  PodPCProxy --install-service [--mac ...]     install + start the PodPCProxy service (Admin)\n" +
+            "  PodPCProxy --uninstall-service               restore Bluetooth, remove the service (Admin)\n\n" +
             "Safety: scoped USB/IP detach; 3 unclean exits in 10 minutes restore the native driver and refuse;\n" +
             "every exit path (Ctrl+C, service stop, shutdown, crash) restores the original Bluetooth driver.");
     }
@@ -878,7 +878,7 @@ public static class HciProgram
                 catch (Exception e)
                 {
                     ok = false;
-                    HciLog.Info("[main] RESTORE FAILED: " + e.Message + " -- run AirPodsHci.exe --restore-bluetooth as Administrator");
+                    HciLog.Info("[main] RESTORE FAILED: " + e.Message + " -- run PodPCProxy.exe --restore-bluetooth as Administrator");
                 }
             }
             cleanupDone = true;
@@ -929,10 +929,10 @@ public static class HciProgram
             if (!force)
             {
                 Console.Error.WriteLine("ERROR: a proxy or driver operation is running. Press Ctrl+C in its console, or, if it is hung,");
-                Console.Error.WriteLine("       end AirPodsHci.exe in Task Manager and retry (or add --force).");
+                Console.Error.WriteLine("       end PodPCProxy.exe in Task Manager and retry (or add --force).");
                 return 1;
             }
-            Console.Error.WriteLine("WARNING: --force: restoring although another AirPodsHci holds the guard.");
+            Console.Error.WriteLine("WARNING: --force: restoring although another PodPCProxy holds the guard.");
         }
         try
         {
@@ -976,7 +976,7 @@ public static class HciProgram
         HciLog.EnableFile();
         if (!DriverSwap.AcquireGuard())
         {
-            Console.Error.WriteLine("ERROR: another AirPodsHci proxy or driver operation is already running.");
+            Console.Error.WriteLine("ERROR: another PodPCProxy proxy or driver operation is already running.");
             return 1;
         }
         ctrlHandler = OnConsoleCtrl;
@@ -1001,7 +1001,7 @@ public static class HciProgram
         HciLog.Info("[service] starting (" + Assembly.GetExecutingAssembly().Location + ")");
         if (!DriverSwap.AcquireGuard())
         {
-            HciLog.Info("[service] another AirPodsHci (console proxy or restore) is running; service exits");
+            HciLog.Info("[service] another PodPCProxy (console proxy or restore) is running; service exits");
             onRunning();
             return 0;
         }
@@ -1287,7 +1287,7 @@ public static class HciProgram
     // ---------------------------------------------------------------- --status (read-only) / --selftest
     static int Status(string mac)
     {
-        Console.WriteLine("=== AirPodsBar HCI proxy status (read-only) ===");
+        Console.WriteLine("=== PodPC HCI proxy status (read-only) ===");
         Console.WriteLine("  Elevated        : " + (DriverSwap.IsElevated() ? "yes" : "no"));
         DriverBackup b = null;
         try
@@ -1554,7 +1554,7 @@ static class HciServiceSetup
         {
             string pf = Environment.GetEnvironmentVariable("ProgramW6432");
             if (string.IsNullOrEmpty(pf)) pf = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
-            return Path.Combine(pf, "AirPodsBar");
+            return Path.Combine(pf, "PodPC");
         }
     }
     public static string InstalledExe { get { return Path.Combine(InstallDir, HciProgram.ExeName); } }
@@ -1630,6 +1630,13 @@ static class HciServiceSetup
             Console.Error.WriteLine("ERROR: another service named " + HciProgram.ServiceName + " exists (" + img + "); not touching it.");
             return 1;
         }
+        // The same proxy from before the PodPC rename would hold the adapter under another name and guard.
+        if (System.ServiceProcess.ServiceController.GetServices().Any(s => s.ServiceName.Equals("AirPodsBarHci", StringComparison.OrdinalIgnoreCase)))
+        {
+            Console.Error.WriteLine("ERROR: the old AirPodsBarHci service is still installed. Remove it first (it restores Bluetooth):");
+            Console.Error.WriteLine("       \"C:\\Program Files\\AirPodsBar\\AirPodsHci.exe\" --uninstall-service   (or just run PodPCSetup.exe)");
+            return 1;
+        }
         if (DriverSwap.FindUsbip() == null)
         {
             Console.Error.WriteLine("ERROR: install usbip-win2 first: winget install --id vadimgrn.usbip-win2");
@@ -1678,7 +1685,7 @@ static class HciServiceSetup
             }
             try
             {
-                Config2String(svc, 1, "Lets AirPodsBar talk to AirPods (AAP) through the PC's own Bluetooth radio using inbox WinUSB + usbip-win2. "
+                Config2String(svc, 1, "Lets PodPC talk to AirPods (AAP) through the PC's own Bluetooth radio using inbox WinUSB + usbip-win2. "
                     + "Stopping it restores the original Bluetooth driver.");
                 Config2Int(svc, 3, 1);          // SERVICE_CONFIG_DELAYED_AUTO_START_INFO
                 SetFailureActions(svc, "\"" + InstalledExe + "\" --restore-bluetooth");
@@ -1708,7 +1715,7 @@ static class HciServiceSetup
                 sc.Refresh();
                 if (sc.Status != ServiceControllerStatus.Running) throw new InvalidOperationException("the service stopped during startup");
             }
-            Console.WriteLine("OK: service running. Status: AirPodsHci.exe --status; log: " + Path.Combine(DriverSwap.StateDir, "hci.log"));
+            Console.WriteLine("OK: service running. Status: PodPCProxy.exe --status; log: " + Path.Combine(DriverSwap.StateDir, "hci.log"));
             return 0;
         }
         catch (Exception e)
@@ -1719,7 +1726,7 @@ static class HciServiceSetup
             if (DriverSwap.AcquireGuard(30000))
             {
                 try { Console.WriteLine(DriverSwap.Restore(false)); }
-                catch (Exception r) { Console.Error.WriteLine("RESTORE ERROR: " + r.Message + " -- run AirPodsHci.exe --restore-bluetooth"); }
+                catch (Exception r) { Console.Error.WriteLine("RESTORE ERROR: " + r.Message + " -- run PodPCProxy.exe --restore-bluetooth"); }
                 finally { DriverSwap.ReleaseGuard(); }
             }
             return 1;
@@ -1754,7 +1761,7 @@ static class HciServiceSetup
         catch (Exception e)
         {
             Console.Error.WriteLine("ERROR: Bluetooth could not be verified (" + e.Message + "). The service was NOT removed (set to manual start).");
-            Console.Error.WriteLine("       Run AirPodsHci.exe --restore-bluetooth, then --uninstall-service again.");
+            Console.Error.WriteLine("       Run PodPCProxy.exe --restore-bluetooth, then --uninstall-service again.");
             return 1;
         }
         finally { DriverSwap.ReleaseGuard(); }

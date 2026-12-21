@@ -3,14 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Teaching AirPods to hand over to a Windows PC, in one afternoon with Claude Code – AirPodsBar</title>
-<meta name="description" content="How AirPodsBar brings Apple's AirPods hand-over to Windows: automatic iPhone ⇄ PC switching with “Moved to Mac” on the iPhone, with no driver or Test Mode. Built in one Claude Code session.">
-<link rel="canonical" href="https://jallkay.github.io/AirPodsBar/story.html">
+<title>Teaching AirPods to hand over to a Windows PC, in one afternoon with Claude Code – PodPC</title>
+<meta name="description" content="How PodPC brings Apple's AirPods hand-over to Windows: automatic iPhone ⇄ PC switching with “Moved to Mac” on the iPhone, with no kernel driver or Test Mode. Built in one Claude Code session.">
+<link rel="canonical" href="https://jallkay.github.io/PodPC/story.html">
 <meta property="og:type" content="article">
 <meta property="og:title" content="Teaching AirPods to hand over to a Windows PC">
-<meta property="og:description" content="Automatic iPhone ⇄ PC switching, and “Moved to Mac” on the iPhone, on Windows with no driver. Built in one afternoon with Claude Code.">
-<meta property="og:url" content="https://jallkay.github.io/AirPodsBar/story.html">
-<meta property="og:image" content="https://jallkay.github.io/AirPodsBar/images/social-card.png">
+<meta property="og:description" content="Automatic iPhone ⇄ PC switching, and “Moved to Mac” on the iPhone, on Windows with no kernel driver. Built in one afternoon with Claude Code.">
+<meta property="og:url" content="https://jallkay.github.io/PodPC/story.html">
+<meta property="og:image" content="https://jallkay.github.io/PodPC/images/social-card.png">
 <meta name="twitter:card" content="summary_large_image">
 <style>
   :root { color-scheme: light dark; --fg:#1d1d1f; --fg2:#6e6e73; --bg:#fbfbfd; --card:#fff; --line:#e5e5ea; --accent:#0071e3; --note:#f2f7ff; }
@@ -42,9 +42,9 @@
 </head>
 <body>
 <main>
-  <div class="kick">AirPodsBar · the story</div>
+  <div class="kick">PodPC · the story</div>
   <h1>Teaching AirPods to hand over to a Windows PC</h1>
-  <p class="lead">On a Mac, AirPods follow you: press play and they move over, and your iPhone says “Moved to Mac”. Windows has never been part of that. Here's how we got it working on an ordinary Windows laptop with no driver and no Test Mode, built in a single afternoon with Claude Code.</p>
+  <p class="lead">On a Mac, AirPods follow you: press play and they move over, and your iPhone says “Moved to Mac”. Windows has never been part of that. Here's how we got it working on an ordinary Windows laptop with no kernel driver and no Test Mode, built in a single afternoon with Claude Code.</p>
 
   <div class="tldr"><b>In short</b>
     <ul>
@@ -55,7 +55,7 @@
     </ul>
   </div>
 
-  <figure><img src="images/popup-light.png" alt="AirPodsBar's battery popup on Windows"><figcaption>The Windows popup: each bud's battery and where it is, in an Apple-style “Liquid Glass” card.</figcaption></figure>
+  <figure><img src="images/popup-light.png" alt="PodPC's battery popup on Windows"><figcaption>The Windows popup: each bud's battery and where it is, in an Apple-style “Liquid Glass” card.</figcaption></figure>
 
   <h2>What already existed, and the missing piece</h2>
   <p>Plenty of people have worked on AirPods for Windows, and this project stands on their work:</p>
@@ -64,10 +64,10 @@
     <li><a href="https://github.com/Gumko/airpods-native-win">airpods-native-win</a> found a way to reach Apple's private AirPods protocol (AAP) on Windows <i>without</i> a driver, by passing the Bluetooth radio through a local USB/IP proxy. Our proxy is a C# port of its design.</li>
     <li><a href="https://github.com/librepods-org/librepods">LibrePods</a> worked out the messages Apple devices use to hand AirPods to each other, and does it on Android and Linux.</li>
   </ul>
-  <p>What nobody had done, as far as we could find, was put those together on Windows: AirPods linked to an iPhone and a PC at once, moving between them automatically, with the iPhone acknowledging the PC as an Apple device. That's the gap AirPodsBar fills.</p>
+  <p>What nobody had done, as far as we could find, was put those together on Windows: AirPods linked to an iPhone and a PC at once, moving between them automatically, with the iPhone acknowledging the PC as an Apple device. That's the gap PodPC fills.</p>
 
   <h2>How it works</h2>
-  <figure><img src="images/how-it-works.svg" alt="Diagram: iPhone and PC both linked to the AirPods; on the PC, the AirPodsHci proxy sits between Windows' Bluetooth stack and the radio"><figcaption>Windows keeps its normal Bluetooth stack. Every packet passes through the proxy, which only touches the AirPods' link.</figcaption></figure>
+  <figure><img src="images/how-it-works.svg" alt="Diagram: iPhone and PC both linked to the AirPods; on the PC, the PodPCProxy service sits between Windows' Bluetooth stack and the radio"><figcaption>Windows keeps its normal Bluetooth stack. Every packet passes through the proxy, which only touches the AirPods' link.</figcaption></figure>
   <p>The PC's own Bluetooth radio is moved to WinUSB, which is built into Windows. The proxy service opens it and hands it back to Windows as a virtual adapter through the Microsoft-signed <a href="https://github.com/vadimgrn/usbip-win2">usbip-win2</a>. Keyboards, mice and other headphones keep working as before. On the AirPods' link only, the proxy opens Apple's channel. The tray app decides when to switch and sends the same messages an Apple device would.</p>
 
   <h2>Four problems we had to solve</h2>
@@ -100,8 +100,8 @@
   <h2>Try it</h2>
   <p>The basic app (switching, battery, ear pause) needs no admin rights. The optional proxy adds noise control, 1% battery, instant ear detection and “Moved to Mac”. It's tested with AirPods Pro 3 on Windows 11 with an Intel AX210 adapter. Reports from other setups are very welcome.</p>
   <div class="btns">
-    <a class="btn" href="https://github.com/jallkay/AirPodsBar/releases/latest">Download</a>
-    <a class="btn alt" href="https://github.com/jallkay/AirPodsBar">Source on GitHub</a>
+    <a class="btn" href="https://github.com/jallkay/PodPC/releases/latest">Download</a>
+    <a class="btn alt" href="https://github.com/jallkay/PodPC">Source on GitHub</a>
   </div>
 
   <footer>MIT licensed. Proxy design ported from <a href="https://github.com/Gumko/airpods-native-win">Gumko/airpods-native-win</a> (MIT); protocol facts from LibrePods, AirPodsDesktop, WPods, MagicPods, ToothTray and easy-handoff. AirPods, iPhone and Mac are trademarks of Apple Inc.; this project is not affiliated with Apple.</footer>

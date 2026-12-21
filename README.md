@@ -1,21 +1,23 @@
-# AirPodsBar: AirPods automatic switching for Windows (iPhone ⇄ PC)
+# PodPC: AirPods automatic switching for Windows (iPhone ⇄ PC)
 
-**Make AirPods work with a Windows PC the way they work with a Mac.** AirPodsBar is a free, open-source
+**Make AirPods work with a Windows PC the way they work with a Mac.** PodPC is a free, open-source
 Windows 11 tray app that switches your AirPods between your iPhone and your PC automatically. It shows
 AirPods battery, case and in-ear status in an Apple-style popup. With the optional protocol proxy it
 also gets noise control, ear detection, 1% battery, and the iPhone's own **"Moved to Mac"** handover
 banner. No kernel driver, no Test Mode, no BIOS or Secure Boot changes.
 
+*PodPC was called AirPodsBar until December 2026. Old links redirect here.*
+
 <p align="center">
-  <img src="docs/images/popup-light.png" width="420" alt="AirPodsBar popup on Windows: AirPods Pro battery for left, right and case, left AirPod out of the case">
-  <img src="docs/images/popup-dark.png" width="420" alt="AirPodsBar popup in dark mode: left AirPod in ear, Use on this PC button">
+  <img src="docs/images/popup-light.png" width="420" alt="PodPC popup on Windows: AirPods Pro battery for left, right and case, left AirPod out of the case">
+  <img src="docs/images/popup-dark.png" width="420" alt="PodPC popup in dark mode: left AirPod in ear, Use on this PC button">
 </p>
 
 > Tested with **AirPods Pro 3** on **Windows 11** with an **Intel AX210** Bluetooth adapter and an iPhone.
 > Other AirPods and adapters should work but aren't tested yet; reports are welcome in
 > [Issues](../../issues).
 
-**[Download the latest release](../../releases/latest)** · [How it works](#how-it-works) · [FAQ](#faq) · [The story: built in an afternoon with Claude Code](https://jallkay.github.io/AirPodsBar/story.html)
+**[Download the latest release](../../releases/latest)** · [How it works](#how-it-works) · [FAQ](#faq) · [The story: built in an afternoon with Claude Code](https://jallkay.github.io/PodPC/story.html)
 
 ---
 
@@ -27,7 +29,7 @@ every time it wakes up. You end up disconnecting them by hand in Bluetooth setti
 shows no battery for the case or each bud, has no noise-control switch, and doesn't pause when you
 take an AirPod out.
 
-AirPodsBar fixes that.
+PodPC fixes that.
 
 ## Features
 
@@ -51,7 +53,8 @@ AirPodsBar fixes that.
 
 1. Pair your AirPods with Windows: *Settings › Bluetooth & devices › Add device*. Keep them paired
    with your iPhone too.
-2. Download `AirPodsBar.zip` from the [latest release](../../releases/latest) and unzip it. Or build
+2. Download the zip from the [latest release](../../releases/latest) and unzip it. (Release v0.9.0 predates
+   the rename, so its files are still called `AirPodsBar.exe` and `AirPodsHci.exe`.) Or build
    it yourself: run `build.cmd`, which uses the C# compiler built into Windows, so no SDK is needed.
 3. Run `install-startup.ps1` in PowerShell. It copies the app to `%USERPROFILE%\.airpods-autoswitch\app`,
    starts it at login and launches it. Pass `-Mac A1B2C3D4E5F6` if you have more than one pair of AirPods.
@@ -68,15 +71,15 @@ Everything else on Bluetooth keeps working. Only the AirPods link is touched.
 
 ```
 winget install --id vadimgrn.usbip-win2
-AirPodsHci.exe --status                 # read-only check: adapter, AirPods, usbip, self-tests
-AirPodsHci.exe --install-service        # elevated; installs and starts the AirPodsBarHci service
+PodPCProxy.exe --status                 # read-only check: adapter, AirPods, usbip, self-tests
+PodPCProxy.exe --install-service        # elevated; installs and starts the PodPCProxy service
 ```
 
 It is built to be safely reversible:
 - A backup of the original driver is made before anything changes.
 - The radio goes back to its own driver on every stop: uninstall, crash, shutdown, or a power cut.
-- `AirPodsHci.exe --uninstall-service` removes it completely.
-- `AirPodsHci.exe --restore-bluetooth` is an emergency restore.
+- `PodPCProxy.exe --uninstall-service` removes it completely.
+- `PodPCProxy.exe --restore-bluetooth` is an emergency restore.
 
 Requirements: one USB Bluetooth adapter. Most laptops' built-in Intel and Realtek Wi-Fi/Bluetooth cards
 are USB inside. Full details are in [hci/README.md](hci/README.md).
@@ -84,7 +87,7 @@ are USB inside. Full details are in [hci/README.md](hci/README.md).
 ## How it works
 
 - **Where the AirPods are:** AirPods broadcast a Bluetooth LE "proximity pairing" advert (Apple type 0x07)
-  with battery, charging, in-ear, lid and connection state. AirPodsBar reads it to know whether they are in
+  with battery, charging, in-ear, lid and connection state. PodPC reads it to know whether they are in
   your ears, in the case, or busy on the iPhone (playing music or on a call).
 - **Switching:** in basic mode the PC connects or disconnects the AirPods' audio (`KSPROPERTY_ONESHOT_RECONNECT`).
   With the proxy, the PC sends the same "smart routing" messages a Mac does, so the AirPods move their
@@ -100,7 +103,7 @@ are USB inside. Full details are in [hci/README.md](hci/README.md).
   controller's buffer count so the radio is never overfilled.
 
 Source map:
-- [AirPodsBar.cs](AirPodsBar.cs): app, BLE, switching logic
+- [PodPC.cs](PodPC.cs): app, BLE, switching logic
 - [Glass.cs](Glass.cs): popup
 - [Audio.cs](Audio.cs): Core Audio and media controls
 - [Aap.cs](Aap.cs), [AppAap.cs](AppAap.cs): AAP messages
@@ -110,20 +113,20 @@ Source map:
 
 ### Can AirPods automatically switch between an iPhone and a Windows PC?
 Not by themselves: Apple's automatic switching only covers devices signed in to the same Apple ID.
-AirPodsBar adds it on Windows. It watches what the PC is playing and whether you're wearing the AirPods,
+PodPC adds it on Windows. It watches what the PC is playing and whether you're wearing the AirPods,
 and moves them over and back for you.
 
 ### Why do my AirPods keep connecting to my laptop instead of my iPhone?
-Windows reconnects to paired audio devices whenever it can. AirPodsBar hands the AirPods back to the
+Windows reconnects to paired audio devices whenever it can. PodPC hands the AirPods back to the
 iPhone when the PC has been silent for a while (20 s after an automatic reconnect, 60 s after playback).
 It never takes them while your iPhone is on a call.
 
 ### How do I see AirPods battery on Windows 11?
-Install AirPodsBar. The popup shows left, right and case battery whenever you open the case, take a bud
+Install PodPC. The popup shows left, right and case battery whenever you open the case, take a bud
 out, or click the tray icon. The tray icon can also show the lowest bud's battery.
 
 ### Can I change AirPods noise cancellation / Transparency mode on Windows?
-Yes, with the AAP proxy installed: tray menu › Noise control, or `AirPodsBar anc|transparency|adaptive|off`.
+Yes, with the AAP proxy installed: tray menu › Noise control, or `PodPC anc|transparency|adaptive|off`.
 
 ### Will my iPhone say "Moved to" my PC?
 Yes, with the proxy. iOS shows a device type rather than the PC's name, so it reads "Moved to Mac".
@@ -142,8 +145,8 @@ broadcast and protocol and should work, but are untested; please report your res
 ## Command line
 
 ```
-AirPodsBar connect | disconnect | toggle | status
-AirPodsBar anc | transparency | adaptive | off
+PodPC connect | disconnect | toggle | status
+PodPC anc | transparency | adaptive | off
 ```
 
 Settings live in `settings.txt` next to the exe:
@@ -154,7 +157,7 @@ Settings live in `settings.txt` next to the exe:
 - `ignore=Spotify,chrome`: apps that never trigger a take.
 - `tray_battery=0|1`: battery in the tray icon.
 
-The log is `airpodsbar.log`, also reachable from tray › Open log.
+The log is `podpc.log`, also reachable from tray › Open log.
 
 ## Known limitations
 
@@ -166,9 +169,9 @@ The log is `airpodsbar.log`, also reachable from tray › Open log.
 
 ## Uninstall
 
-- **App:** tray › Quit, delete `AirPods` from `shell:startup`, and delete `%USERPROFILE%\.airpods-autoswitch`.
-- **Proxy:** `AirPodsHci.exe --uninstall-service`, run elevated.
-- **Mic tasks:** `Unregister-ScheduledTask -TaskPath '\AirPodsBar\' -Confirm:$false`.
+- **App:** tray › Quit, delete `PodPC` from `shell:startup`, and delete `%USERPROFILE%\.airpods-autoswitch`.
+- **Proxy:** `PodPCProxy.exe --uninstall-service`, run elevated.
+- **Mic tasks:** `Unregister-ScheduledTask -TaskPath '\PodPC\' -Confirm:$false`.
 
 ## Credits
 

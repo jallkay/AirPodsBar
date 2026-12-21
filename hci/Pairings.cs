@@ -1,4 +1,4 @@
-// AirPodsHci: protects the PC's Bluetooth pairings while the radio is behind the proxy.
+// PodPCProxy: protects the PC's Bluetooth pairings while the radio is behind the proxy.
 //
 // Behind the proxy Windows sees the radio as a new adapter and installs every paired device again. For a
 // classic HID device (game controller, classic keyboard/mouse) that install starts with an "initial connection";
@@ -28,6 +28,7 @@ public static class Pairings
     public static bool AllowClassicHid;
     const string Bth = @"SYSTEM\CurrentControlSet\Services\BTHPORT\Parameters";
     static string SnapshotPath { get { return Path.Combine(DriverSwap.StateDir, "pairings.bin"); } }
+    // Fixed key from before the PodPC rename: changing it would make saved pairings unreadable.
     static readonly byte[] Entropy = Encoding.ASCII.GetBytes("AirPodsBar pairings v1");
     static readonly Regex Addr12 = new Regex("^[0-9a-fA-F]{12}$");
 

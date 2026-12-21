@@ -1,8 +1,8 @@
-﻿// AirPodsBar - AirPods companion for Windows: tray icon, glass popup with battery,
+﻿// PodPC - AirPods companion for Windows: tray icon, glass popup with battery,
 // one-click / hotkey switching, and automatic iPhone <-> PC switching.
 // No driver, no Test Mode, no admin. Built with the C# compiler that ships with Windows (C# 5).
 //
-//   AirPodsBar.exe [--mac A1B2C3D4E5F6] [--model 2027]   (both optional: found automatically)
+//   PodPC.exe [--mac A1B2C3D4E5F6] [--model 2027]   (both optional: found automatically)
 //
 // Reads:  BLE "proximity pairing" adverts (Apple type 0x07): battery L/R/case, charging,
 //         in-ear, lid.  Connection state from the Bluetooth device node.  Which apps are
@@ -436,24 +436,24 @@ partial class App
         o.WriteLine();
         if (verb == "help" || verb == "?")
         {
-            o.WriteLine("AirPodsBar connect     bring the AirPods to this PC");
-            o.WriteLine("AirPodsBar disconnect  give them back");
-            o.WriteLine("AirPodsBar toggle      either, like the popup button");
-            o.WriteLine("AirPodsBar status      what they're doing now");
-            o.WriteLine("AirPodsBar anc | transparency | adaptive | off");
-            o.WriteLine("                       noise control (needs the AirPodsBar Bluetooth service)");
+            o.WriteLine("PodPC connect     bring the AirPods to this PC");
+            o.WriteLine("PodPC disconnect  give them back");
+            o.WriteLine("PodPC toggle      either, like the popup button");
+            o.WriteLine("PodPC status      what they're doing now");
+            o.WriteLine("PodPC anc | transparency | adaptive | off");
+            o.WriteLine("                       noise control (needs the PodPC Bluetooth service)");
             return;
         }
         string dir = AppDomain.CurrentDomain.BaseDirectory;
         if (verb == "status")
         {
             string p = System.IO.Path.Combine(dir, "status.txt");
-            o.Write(System.IO.File.Exists(p) ? System.IO.File.ReadAllText(p) : "AirPodsBar isn't running\r\n");
+            o.Write(System.IO.File.Exists(p) ? System.IO.File.ReadAllText(p) : "PodPC isn't running\r\n");
             return;
         }
         System.Threading.EventWaitHandle ev;
-        if (!System.Threading.EventWaitHandle.TryOpenExisting("Local\\AirPodsBar." + verb, out ev))
-        { o.WriteLine("AirPodsBar isn't running"); Environment.ExitCode = 1; return; }
+        if (!System.Threading.EventWaitHandle.TryOpenExisting("Local\\PodPC." + verb, out ev))
+        { o.WriteLine("PodPC isn't running"); Environment.ExitCode = 1; return; }
         ev.Set();
         o.WriteLine(verb == "disconnect" ? "Giving the AirPods back" : verb == "connect" ? "Bringing the AirPods to this PC" : verb == "toggle" ? "Switching" : "Noise control: " + verb);
     }
@@ -524,7 +524,7 @@ partial class App
         string verb = args.Length > 0 ? args[0].TrimStart('-', '/').ToLowerInvariant() : "";
         if (verb == "connect" || verb == "disconnect" || verb == "toggle" || verb == "status" || verb == "help" || verb == "?" || ModeVerbs.ContainsKey(verb))
         { Cli(verb); return; }
-        bool created; var mutex = new System.Threading.Mutex(true, "Local\\AirPodsBar", out created);
+        bool created; var mutex = new System.Threading.Mutex(true, "Local\\PodPC", out created);
         if (!created) return;
         var a = new App();
         for (int i = 0; i + 1 < args.Length; i++)
@@ -565,7 +565,7 @@ partial class App
     {
         lock (logLock) try
         {
-            string p = System.IO.Path.Combine(dir, "airpodsbar.log");
+            string p = System.IO.Path.Combine(dir, "podpc.log");
             if (System.IO.File.Exists(p) && new System.IO.FileInfo(p).Length > 1000000) System.IO.File.Delete(p);
             System.IO.File.AppendAllText(p, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss ") + m + Environment.NewLine);
         }
@@ -666,7 +666,7 @@ partial class App
         foreach (var verb in new[] { "connect", "disconnect", "toggle", "anc", "transparency", "adaptive", "off", "reload-name" })
         {
             string v = verb;
-            var ev = new System.Threading.EventWaitHandle(false, System.Threading.EventResetMode.AutoReset, "Local\\AirPodsBar." + v);
+            var ev = new System.Threading.EventWaitHandle(false, System.Threading.EventResetMode.AutoReset, "Local\\PodPC." + v);
             System.Threading.ThreadPool.RegisterWaitForSingleObject(ev, (st, to) => ui.BeginInvoke(new Action(() =>
             {
                 Log("command line: " + v);
@@ -681,7 +681,7 @@ partial class App
                     Log("hand-over name is now \"" + handoffName + "\"");
                     return;
                 }
-                if (ModeVerbs.ContainsKey(v)) { if (!AapFresh) Log("noise control needs the AirPodsBar Bluetooth service"); else SetListeningMode(ModeVerbs[v]); return; }
+                if (ModeVerbs.ContainsKey(v)) { if (!AapFresh) Log("noise control needs the PodPC Bluetooth service"); else SetListeningMode(ModeVerbs[v]); return; }
                 bool c = Connected;
                 if (v == "toggle" || (v == "connect" && !c) || (v == "disconnect" && c)) Toggle(true);
             })), null, -1, false);
@@ -718,7 +718,7 @@ partial class App
         RefreshTray();
     }
 
-    // ---- the Bluetooth adapter can change under us (the AirPodsHci proxy swaps the physical adapter for a
+    // ---- the Bluetooth adapter can change under us (the PodPCProxy proxy swaps the physical adapter for a
     // virtual one and back; a dock or dongle can do the same). Each adapter gives the AirPods their own device
     // entries, so the device node, its container and this PC's address are looked up again whenever the
     // AirPods' present device entry or the radio's address changes. Runs on the sense thread.
@@ -1193,7 +1193,7 @@ partial class App
         diagLast[s.Addr] = s.Raw;
         try
         {
-            string p = System.IO.Path.Combine(dir, "airpodsbar-diag.log");
+            string p = System.IO.Path.Combine(dir, "podpc-diag.log");
             if (System.IO.File.Exists(p) && new System.IO.FileInfo(p).Length > 2000000) System.IO.File.Delete(p);
             System.IO.File.AppendAllText(p, DateTime.Now.ToString("HH:mm:ss.fff") + " " + s.Addr.ToString("X12") + " rssi " + s.Rssi
                 + " raw " + s.Raw + "  L" + s.L + (s.LEar ? " ear" : "") + (s.LChg ? " chg" : "") + " R" + s.R + (s.REar ? " ear" : "") + (s.RChg ? " chg" : "")
@@ -1316,10 +1316,10 @@ partial class App
         RenderPopup(); popup.ShowNear(true);
     }
 
-    // Windows' BLE scanner. When the radio goes away and comes back (the AirPodsBar service moving the adapter,
+    // Windows' BLE scanner. When the radio goes away and comes back (the PodPC service moving the adapter,
     // sleep, driver updates) the old watcher object can't scan again, so each restart makes a new one.
     int watcherFails; DateTime watcherLogAt = DateTime.MinValue; string watcherLastErr;
-    // A watcher can also go deaf without stopping: when the Bluetooth service restarts under it (the AirPodsBar
+    // A watcher can also go deaf without stopping: when the Bluetooth service restarts under it (the PodPC
     // service does that after moving the adapter) it keeps saying "Started" and never delivers again. So one
     // that has heard nothing for 30 s is replaced, and any change of adapter replaces it at once.
     DateTime watcherHeardAt = DateTime.Now, watcherStartedAt = DateTime.Now; DispatcherTimer watcherCheck; int deafRestarts;
@@ -1360,7 +1360,7 @@ partial class App
             watcherFails = 0;
             watcherHeardAt = DateTime.Now;
             if (deafRestarts > 0) { int n = deafRestarts; deafRestarts = 0; if (n >= 1) ui.BeginInvoke(new Action(() => Log("BLE watcher hearing adverts again"))); }
-            if ((DateTime.Now - pipeBleAt).TotalSeconds < 5) return;      // the AirPodsBar service is delivering these
+            if ((DateTime.Now - pipeBleAt).TotalSeconds < 5) return;      // the PodPC service is delivering these
             foreach (var md in e.Advertisement.ManufacturerData)
             {
                 if (md.CompanyId != 0x004C) continue;
@@ -1559,7 +1559,7 @@ partial class App
         trayItem.Click += (s, e) => { trayBattery = !trayBattery; SaveSettings(); traySig = null; RefreshTray(); };
         menu.Opening += (s, e) => trayItem.Checked = trayBattery;
         menu.Items.Add(trayItem);
-        menu.Items.Add("Open log", null, (s, e) => System.Diagnostics.Process.Start(System.IO.Path.Combine(dir, "airpodsbar.log")));
+        menu.Items.Add("Open log", null, (s, e) => System.Diagnostics.Process.Start(System.IO.Path.Combine(dir, "podpc.log")));
         menu.Items.Add(new WF.ToolStripSeparator());
         menu.Items.Add("Quit", null, (s, e) => { quitting = true; tray.Visible = false; try { watcher.Stop(); } catch { } Application.Current.Shutdown(); });
         menu.Opening += (s, e) => { autoItem.Checked = auto; earItem.Checked = earPause; };

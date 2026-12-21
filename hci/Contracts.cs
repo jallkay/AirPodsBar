@@ -1,4 +1,4 @@
-// AirPodsHci: shared contract between the three parts of the HCI proxy service.
+// PodPCProxy: shared contract between the three parts of the HCI proxy service.
 //
 //   UsbIpServer (USB side)  <->  IHciMitm (Bluetooth side, L2capMitm)  ->  IHciSink (service / pipe)
 //
