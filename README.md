@@ -1,75 +1,182 @@
-# AirPodsBar: AirPods Pro 3 on Windows, with iPhone ⇄ PC switching
+# AirPodsBar: AirPods automatic switching for Windows (iPhone ⇄ PC)
 
-One small tray app for Windows 11. It needs no driver, no Test Mode and no Python; admin is needed once, only for the optional AirPods-mic switching.
+**Make AirPods work with a Windows PC the way they work with a Mac.** AirPodsBar is a free, open-source
+Windows 11 tray app that switches your AirPods between your iPhone and your PC automatically. It shows
+AirPods battery, case and in-ear status in an Apple-style popup. With the optional protocol proxy it
+also gets noise control, ear detection, 1% battery, and the iPhone's own **"Moved to Mac"** handover
+banner. No kernel driver, no Test Mode, no BIOS or Secure Boot changes.
 
-## What it does
-- **Tray icon.** The coloured dot shows where the AirPods are: green = this PC, blue = in use on the iPhone or another device, grey = in the case or not nearby. Hover for battery levels.
-- **Glass popup, bottom-right.** Shows left, right and case battery, charging, and which buds are in your ears. It appears when the AirPods connect to or leave the PC and when you open the case nearby. Click the tray icon to open it any time.
-- **In-ear popups:** putting a bud in or taking it out flashes the card for about 4.5 s, e.g. "Left AirPod in · on your iPhone".
-- **Liquid Glass ([Glass.cs](Glass.cs)):** the screen behind the card is captured (the card itself is excluded), blurred, bent at the rim like a lens with slight colour fringing, then given a bright highlight along the edge, 30 px corners and a soft shadow. The tint switches between light and dark to match the background. Side effect: the card doesn't show up in screenshots or screen shares.
-- **Use on this PC / Send back to iPhone.** Available as a button, with **Ctrl+Alt+A**, from the tray menu, or from a terminal:
-  `AirPodsBar connect | disconnect | toggle | status`. If a switch doesn't happen within 15 s, the card says "Couldn't connect".
-- **Case open:** the card stays up while the lid is open (up to 90 s) and goes when you close it, like an iPhone.
-- **Low battery:** a card at 20% and 10% while a bud is in your ear. The tray can show the lowest bud's battery instead of the buds icon (tray → "Show battery in the tray icon").
-- **Full-screen apps:** no automatic popups while a game, video or presentation is full-screen.
-- **Auto-switch** (toggle it in the popup or the tray menu):
-  - The PC *starts* playing sound for 1.5 s and a bud is in your ear → the PC takes the AirPods.
-  - The PC is silent for 60 s → it hands them back. You can change this under *Hand back after silence*.
-  - The AirPods connect to the PC on their own (e.g. you lift them out and the PC was the last device) → handed back after 20 s if the PC stays silent.
-  - The iPhone takes them back while the PC is playing → the PC backs off until the next fresh playback.
-  - Never while your iPhone is on a call: the AirPods' broadcast says whether their current device is idle, playing music or on a call.
-  - If you take them by hand, the PC keeps them: no automatic hand-back until you send them back or put them in the case.
+<p align="center">
+  <img src="docs/images/popup-light.png" width="420" alt="AirPodsBar popup on Windows: AirPods Pro battery for left, right and case, left AirPod out of the case">
+  <img src="docs/images/popup-dark.png" width="420" alt="AirPodsBar popup in dark mode: left AirPod in ear, Use on this PC button">
+</p>
 
-## Build / install
-1. Pair the AirPods with Windows (Settings > Bluetooth & devices).
-2. `build.cmd`: compiles `AirPodsBar.cs`, `Glass.cs` and `Audio.cs` with the C# compiler that ships with Windows (no SDK needed). Also build `hfp.exe`:
-   `%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe /platform:x64 /out:hfp.exe hfp.cs`
-3. `install-startup.ps1 [-Mac A1B2C3D4E5F6]`: copies the app to `%USERPROFILE%\.airpods-autoswitch\app`, adds an `AirPods` shortcut to the Startup folder and launches it. Without `-Mac` it uses the AirPods already configured, else the first paired AirPods it finds (it lists them if there are several).
-4. Optional, for the AirPods mic: run `setup-handsfree.ps1` once from an elevated PowerShell.
-- Settings are in `settings.txt` next to the exe: `mac`, `model`, `auto`, `release_after`, `min_rssi`, `ear_pause`, `hands_free`, `call_apps`, `fingerprint` (your AirPods' last battery levels, used to tell them apart from other people's), and `ignore=Spotify,chrome` for apps that shouldn't trigger a take, `ear_pause_mode=one|both`, `tray_battery=0|1`.
-- Tested with AirPods Pro 3 on Windows 11 (build 26300) with an Intel AX211. Other models should work (the model id comes from the pairing), but aren't tested.
-- Log: `airpodsbar.log` next to the exe (tray → Open log).
-- Uninstall: tray → Quit, delete `AirPods` from `shell:startup`, delete `%USERPROFILE%\.airpods-autoswitch`.
+> Tested with **AirPods Pro 3** on **Windows 11** with an **Intel AX210** Bluetooth adapter and an iPhone.
+> Other AirPods and adapters should work but aren't tested yet; reports are welcome in
+> [Issues](../../issues).
+
+**[Download the latest release](../../releases/latest)** · [How it works](#how-it-works) · [FAQ](#faq)
+
+---
+
+## Why this exists
+
+On a Mac, AirPods follow you: start a video and they move over, and your iPhone shows "Moved to Mac".
+On Windows none of that happens. AirPods either stay stuck on the iPhone, or the laptop grabs them
+every time it wakes up. You end up disconnecting them by hand in Bluetooth settings. Windows also
+shows no battery for the case or each bud, has no noise-control switch, and doesn't pause when you
+take an AirPod out.
+
+AirPodsBar fixes that.
+
+## Features
+
+| | Basic (no admin) | With the AAP proxy |
+|---|:---:|:---:|
+| Automatic switching: the PC takes the AirPods when it starts playing and you're wearing them | ✓ | ✓ |
+| Hands them back to the iPhone after silence, and backs off while the iPhone is on a call | ✓ | ✓ |
+| Battery for left, right and case, charging, lid open, in-ear: Apple-style "Liquid Glass" popup | ✓ (10% steps) | ✓ (1% steps) |
+| Popup when you open the case or take a bud out, like an iPhone | ✓ | ✓ |
+| "Use on this PC" button, **Ctrl+Alt+A**, tray menu, command line | ✓ | ✓ |
+| Sound output moves to the AirPods; nothing blasts out of the laptop speakers when they leave | ✓ | ✓ |
+| Pause when you take an AirPod out, resume when you put it back | ✓ | ✓ (instant) |
+| AirPods mic switched on only for calls (Teams, Zoom, Meet, Discord...) | ✓ | ✓ |
+| Noise control: Noise Cancellation, Transparency, Adaptive, Off | | ✓ |
+| Your iPhone shows **"Moved to Mac"** when the PC takes them | | ✓ |
+| Switch in about 1 s while staying linked to both devices, like Apple's own switching | | ✓ |
+
+## Install
+
+### 1. The app (basic mode)
+
+1. Pair your AirPods with Windows: *Settings › Bluetooth & devices › Add device*. Keep them paired
+   with your iPhone too.
+2. Download `AirPodsBar.zip` from the [latest release](../../releases/latest) and unzip it. Or build
+   it yourself: run `build.cmd`, which uses the C# compiler built into Windows, so no SDK is needed.
+3. Run `install-startup.ps1` in PowerShell. It copies the app to `%USERPROFILE%\.airpods-autoswitch\app`,
+   starts it at login and launches it. Pass `-Mac A1B2C3D4E5F6` if you have more than one pair of AirPods.
+4. Optional, for the AirPods mic on calls: run `setup-handsfree.ps1` once from an **elevated** PowerShell.
+
+Windows SmartScreen may warn about an unsigned app. Choose *More info › Run anyway*, or build from source.
+
+### 2. The AAP proxy (optional: noise control, "Moved to Mac", fast switching)
+
+Windows doesn't let apps open the Bluetooth channel AirPods use for Apple's protocol (AAP). The proxy gets
+around this without a driver. It moves your Bluetooth radio to Windows' own Microsoft-signed WinUSB
+driver and hands it back to Windows as a virtual adapter through [usbip-win2](https://github.com/vadimgrn/usbip-win2).
+Everything else on Bluetooth keeps working. Only the AirPods link is touched.
+
+```
+winget install --id vadimgrn.usbip-win2
+AirPodsHci.exe --status                 # read-only check: adapter, AirPods, usbip, self-tests
+AirPodsHci.exe --install-service        # elevated; installs and starts the AirPodsBarHci service
+```
+
+It is built to be safely reversible:
+- A backup of the original driver is made before anything changes.
+- The radio goes back to its own driver on every stop: uninstall, crash, shutdown, or a power cut.
+- `AirPodsHci.exe --uninstall-service` removes it completely.
+- `AirPodsHci.exe --restore-bluetooth` is an emergency restore.
+
+Requirements: one USB Bluetooth adapter. Most laptops' built-in Intel and Realtek Wi-Fi/Bluetooth cards
+are USB inside. Full details are in [hci/README.md](hci/README.md).
 
 ## How it works
-- **Battery, in-ear, lid:** the AirPods' BLE "proximity pairing" broadcast (Apple type 0x07, model 0x2027). Batteries are in 10% steps, and the case only reports while a bud is in it or the lid is open.
-- **Connect / disconnect:** `KSPROPERTY_ONESHOT_RECONNECT` / `_DISCONNECT` sent to every Bluetooth audio KS filter of the AirPods (stereo, and the call link when hands-free is on). The filters are found with cfgmgr32 and matched by device container, so it works in any Windows language.
-- **"Is the PC playing?":** Core Audio session peak meters, ignoring system sounds.
-- **Which buds are where:** when the buds are apart each one broadcasts, and each one's report about the *other* bud is stale, so every bud is trusted only about itself. Other people's AirPods (or your second pair) are filtered out by:
-  - matching bud and case battery levels;
-  - physical consistency: another device can't claim a bud is in the case while that bud keeps saying it's in your ear;
-  - re-learning: for 10 s after the AirPods connect to this PC the strongest pair nearby is taken as yours, and a case opened right next to the PC is taken as yours if yours have been out of sight.
-- **Sound output:** the AirPods' stereo endpoint is found by container id and made the default with `IPolicyConfig`; endpoint notifications (`IMMNotificationClient`) say when it appears or goes.
-- **Pause / resume:** Windows' global media session controls (`GlobalSystemMediaTransportControlsSessionManager`).
-- **Call detection:** active Core Audio *capture* sessions, matched against `call_apps`.
-- **Hands-free on/off:** `BluetoothSetServiceState` for the Hands-Free service (`0000111E`), run by `hfp.exe` from scheduled tasks.
 
-`btaudio.exe` (`btaudio.cs`) is the earlier command-line version: `take-airpods.cmd <MAC>` and `give-back.cmd <MAC>` still work. `legacy/` holds the first Python prototype.
+- **Where the AirPods are:** AirPods broadcast a Bluetooth LE "proximity pairing" advert (Apple type 0x07)
+  with battery, charging, in-ear, lid and connection state. AirPodsBar reads it to know whether they are in
+  your ears, in the case, or busy on the iPhone (playing music or on a call).
+- **Switching:** in basic mode the PC connects or disconnects the AirPods' audio (`KSPROPERTY_ONESHOT_RECONNECT`).
+  With the proxy, the PC sends the same "smart routing" messages a Mac does, so the AirPods move their
+  audio between hosts without dropping either link.
+- **"Moved to Mac" on the iPhone:** the proxy rewrites the PC's Bluetooth Device ID to Apple's vendor ID
+  on the AirPods link only. The AirPods then treat the PC as an Apple device and relay the hand-over to
+  the iPhone. The iPhone shows the *type* of device it was given (Mac, iPad...), not a free-text name,
+  so the banner says "Mac".
+- **Is the PC playing?** Core Audio session meters, with system sounds ignored. Pause and resume use
+  Windows' media controls, so they work with browsers, Spotify and Media Player.
+- **The proxy:** a user-mode USB/IP server talks to the radio through WinUSB. Every HCI packet passes
+  through it; on the AirPods link it opens L2CAP PSM 0x1001 (AAP). It holds Windows' traffic to the
+  controller's buffer count so the radio is never overfilled.
 
-## Sound output, pausing and hands-free
-- When the AirPods' stereo output comes up on this PC it becomes the Windows default. Until then the
-  speakers are muted (max 35 s). Anything started meanwhile is paused, not resumed: press play once
-  the tick shows. (An auto-switch take, which you started by pressing play, does carry on.)
-- When the AirPods leave the PC, whatever is playing pauses (Windows media controls: browsers,
-  Spotify, Media Player) and the speakers mute for 1.5 s, so nothing blasts out of the laptop.
-- Taking a bud out of your ear while the PC plays through them pauses; putting it back resumes
-  (tray: "Pause when you take AirPods out" → when either one comes out / only when both come out / never).
-  Only what was paused is resumed, and not if you've pressed play or pause yourself in the meantime.
-- Pressing "Use on this PC" never starts playback: anything playing is paused, the button shows a
-  progress ring, then a green tick "Ready · press play".
-- AirPods mic (hands-free) is automatic: it stays OFF normally, because with it on Windows waited
-  ~22 s for the call link on every connect (off: ~2-3 s). When a call app (Teams, Zoom, WhatsApp,
-  Discord, Slack, a browser for Meet, Citrix, ...) opens the mic while the AirPods are on this PC,
-  hands-free is switched on (~4 s), the AirPods mic becomes the default mic, and it's switched off
-  again 30 s after the call. The AirPods are never handed back during a call.
-  Tray: "AirPods mic on this PC" -> Automatic for calls / Always / Never.
-  settings.txt: hands_free=auto|on|off, call_apps=comma-separated process-name fragments.
-- Switching hands-free needs admin, so setup-handsfree.ps1 (run once, elevated) creates two
-  on-demand scheduled tasks, \AirPodsBar\HandsFree On / Off, that run hfp.exe. Remove them with
-  `Unregister-ScheduledTask -TaskPath '\AirPodsBar\' -Confirm:$false`.
+Source map:
+- [AirPodsBar.cs](AirPodsBar.cs): app, BLE, switching logic
+- [Glass.cs](Glass.cs): popup
+- [Audio.cs](Audio.cs): Core Audio and media controls
+- [Aap.cs](Aap.cs), [AppAap.cs](AppAap.cs): AAP messages
+- [hci/](hci): the proxy
 
-## Prior art and what's not possible without a driver
-AirPodsDesktop, LibrePods, MagicPods, ToothTray and easy-handoff were all useful references.
-Apple's own protocol (AAP, L2CAP PSM 0x1001) is what gives instant ear detection, noise control,
-1% battery, and the "Moved to <device>" handoff. Windows has no user-mode L2CAP API, so it needs a
-kernel driver (test-signed, so Secure Boot changes) or a USB/IP proxy for the Bluetooth radio.
+## FAQ
+
+### Can AirPods automatically switch between an iPhone and a Windows PC?
+Not by themselves: Apple's automatic switching only covers devices signed in to the same Apple ID.
+AirPodsBar adds it on Windows. It watches what the PC is playing and whether you're wearing the AirPods,
+and moves them over and back for you.
+
+### Why do my AirPods keep connecting to my laptop instead of my iPhone?
+Windows reconnects to paired audio devices whenever it can. AirPodsBar hands the AirPods back to the
+iPhone when the PC has been silent for a while (20 s after an automatic reconnect, 60 s after playback).
+It never takes them while your iPhone is on a call.
+
+### How do I see AirPods battery on Windows 11?
+Install AirPodsBar. The popup shows left, right and case battery whenever you open the case, take a bud
+out, or click the tray icon. The tray icon can also show the lowest bud's battery.
+
+### Can I change AirPods noise cancellation / Transparency mode on Windows?
+Yes, with the AAP proxy installed: tray menu › Noise control, or `AirPodsBar anc|transparency|adaptive|off`.
+
+### Will my iPhone say "Moved to" my PC?
+Yes, with the proxy. iOS shows a device type rather than the PC's name, so it reads "Moved to Mac".
+
+### Does it need a driver, Test Mode or Secure Boot changes?
+No. It uses only Microsoft-signed components: WinUSB, which is built into Windows, and usbip-win2.
+
+### Is it safe? Can I undo it?
+The basic app changes nothing in Windows. The proxy backs up the Bluetooth driver first, restores it on
+every exit, and can be removed with one command. See [Install](#install).
+
+### Which AirPods are supported?
+Tested: AirPods Pro 3. Other AirPods models (AirPods Pro 2, AirPods 4, AirPods Max) use the same
+broadcast and protocol and should work, but are untested; please report your results.
+
+## Command line
+
+```
+AirPodsBar connect | disconnect | toggle | status
+AirPodsBar anc | transparency | adaptive | off
+```
+
+Settings live in `settings.txt` next to the exe:
+- `auto`: automatic switching on or off.
+- `release_after`: seconds of silence before handing the AirPods back.
+- `ear_pause` and `ear_pause_mode=one|both`: pausing when a bud comes out.
+- `hands_free=auto|on|off` and `call_apps`: the AirPods mic.
+- `ignore=Spotify,chrome`: apps that never trigger a take.
+- `tray_battery=0|1`: battery in the tray icon.
+
+The log is `airpodsbar.log`, also reachable from tray › Open log.
+
+## Known limitations
+
+- The iPhone banner says "Mac" (see the FAQ).
+- One Bluetooth adapter at a time for the proxy, and only a whole USB device, not one function of a
+  composite device.
+- Some Bluetooth devices paired before the proxy was installed may need pairing again.
+- The proxy uses one AirPods pair, picked when the service is installed.
+
+## Uninstall
+
+- **App:** tray › Quit, delete `AirPods` from `shell:startup`, and delete `%USERPROFILE%\.airpods-autoswitch`.
+- **Proxy:** `AirPodsHci.exe --uninstall-service`, run elevated.
+- **Mic tasks:** `Unregister-ScheduledTask -TaskPath '\AirPodsBar\' -Confirm:$false`.
+
+## Credits
+
+The proxy's design and safety model are ported from
+[Gumko/airpods-native-win](https://github.com/Gumko/airpods-native-win) (MIT). Protocol details come from
+the reverse-engineering work of [LibrePods](https://github.com/librepods-org/librepods),
+[AirPodsDesktop](https://github.com/SpriteOvO/AirPodsDesktop), [WPods](https://github.com/FPNDev/wpods),
+[MagicPods](https://github.com/steam3d/MagicPods-Windows), [ToothTray](https://github.com/m2jean/ToothTray)
+and [easy-handoff](https://github.com/tattsun/easy-handoff). See [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+
+MIT licensed. AirPods, iPhone and Mac are trademarks of Apple Inc. This project is not affiliated with Apple.

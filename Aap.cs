@@ -279,7 +279,7 @@ static class AapPackets
     }
 
     // We take the audio route: tell the other host (the iPhone) to give it up. This is what makes the
-    // iPhone show "Moved to ..." (LibrePods: hijack request, layout copied byte for byte).
+    // iPhone show "Moved to ..." (message layout as documented by the LibrePods project's protocol notes).
     public static byte[] HijackRequest(string targetMac)
     {
         var o = new Opack();
@@ -292,7 +292,7 @@ static class AapPackets
         return Relay(targetMac, o.ToArray());
     }
 
-    // Asks the other host to show its "nearby" UI for the move (LibrePods' ShowNearbyUI, byte for byte).
+    // Asks the other host to show its "nearby" UI for the move (the ShowNearbyUI message the LibrePods project documents).
     public static byte[] ShowNearbyUI(string targetMac)
     {
         var o = new Opack();

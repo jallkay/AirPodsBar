@@ -9,3 +9,5 @@ set W=%WINDIR%\System32\WinMetadata
  /r:"%W%\Windows.Foundation.winmd" /r:"%W%\Windows.Devices.winmd" /r:"%W%\Windows.Storage.winmd" /r:"%W%\Windows.Media.winmd" ^
  /r:"%F%\System.Runtime.WindowsRuntime.dll" /r:"%F%\System.Runtime.dll" /r:"%F%\System.Runtime.InteropServices.WindowsRuntime.dll" ^
  AirPodsBar.cs AppAap.cs Aap.cs Glass.cs Audio.cs
+if errorlevel 1 exit /b 1
+"%F%\csc.exe" /nologo /platform:x64 /optimize /out:hfp.exe hfp.cs
