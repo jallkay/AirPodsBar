@@ -15,7 +15,7 @@ banner. No kernel driver, no Test Mode, no BIOS or Secure Boot changes.
 > Other AirPods and adapters should work but aren't tested yet; reports are welcome in
 > [Issues](../../issues).
 
-**[Download the latest release](../../releases/latest)** · [How it works](#how-it-works) · [FAQ](#faq)
+**[Download the latest release](../../releases/latest)** · [How it works](#how-it-works) · [FAQ](#faq) · [The story: built in an afternoon with Claude Code](https://jallkay.github.io/AirPodsBar/story.html)
 
 ---
 

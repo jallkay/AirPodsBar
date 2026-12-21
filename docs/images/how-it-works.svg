@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 640" font-family="-apple-system, 'Segoe UI Variable Text', 'Segoe UI', system-ui, sans-serif">
+  <title>How AirPodsBar lets AirPods hand over between an iPhone and a Windows PC</title>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#8e8e93"/></marker>
+    <marker id="b" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="#0071e3"/></marker>
+  </defs>
+  <rect width="1200" height="640" fill="#fbfbfd"/>
+
+  <!-- iPhone -->
+  <rect x="40" y="200" width="170" height="250" rx="34" fill="#fff" stroke="#d2d2d7" stroke-width="2"/>
+  <rect x="98" y="214" width="54" height="14" rx="7" fill="#1d1d1f"/>
+  <text x="125" y="300" text-anchor="middle" font-size="22" font-weight="600" fill="#1d1d1f">iPhone</text>
+  <rect x="56" y="330" width="138" height="56" rx="14" fill="#f2f2f7"/>
+  <text x="125" y="353" text-anchor="middle" font-size="13" fill="#6e6e73">AirPods Pro</text>
+  <text x="125" y="373" text-anchor="middle" font-size="15" font-weight="600" fill="#1d1d1f">Moved to Mac</text>
+
+  <!-- AirPods -->
+  <rect x="300" y="250" width="170" height="150" rx="28" fill="#fff" stroke="#d2d2d7" stroke-width="2"/>
+  <text x="385" y="315" text-anchor="middle" font-size="22" font-weight="600" fill="#1d1d1f">AirPods</text>
+  <text x="385" y="342" text-anchor="middle" font-size="14" fill="#6e6e73">linked to both</text>
+  <text x="385" y="362" text-anchor="middle" font-size="14" fill="#6e6e73">hosts at once</text>
+
+  <line x1="212" y1="325" x2="298" y2="325" stroke="#8e8e93" stroke-width="2.5" marker-start="url(#a)" marker-end="url(#a)"/>
+  <text x="255" y="312" text-anchor="middle" font-size="12" fill="#6e6e73">Bluetooth</text>
+
+  <!-- PC -->
+  <rect x="560" y="40" width="600" height="560" rx="28" fill="#fff" stroke="#d2d2d7" stroke-width="2"/>
+  <text x="590" y="80" font-size="22" font-weight="600" fill="#1d1d1f">Windows PC</text>
+  <text x="1130" y="80" text-anchor="end" font-size="13" fill="#6e6e73">no driver · no Test Mode · Secure Boot on</text>
+
+  <rect x="590" y="100" width="260" height="70" rx="16" fill="#e8f2ff"/>
+  <text x="610" y="130" font-size="17" font-weight="600" fill="#0b4f9c">AirPodsBar app</text>
+  <text x="610" y="152" font-size="13" fill="#0b4f9c">when to switch · popup · media</text>
+
+  <rect x="870" y="100" width="260" height="70" rx="16" fill="#f2f2f7"/>
+  <text x="890" y="130" font-size="17" font-weight="600" fill="#1d1d1f">Windows Bluetooth</text>
+  <text x="890" y="152" font-size="13" fill="#6e6e73">audio, keyboards, mice: unchanged</text>
+
+  <rect x="870" y="200" width="260" height="56" rx="16" fill="#f2f2f7"/>
+  <text x="890" y="226" font-size="15" font-weight="600" fill="#1d1d1f">virtual adapter</text>
+  <text x="890" y="245" font-size="12" fill="#6e6e73">usbip-win2 (Microsoft-signed)</text>
+  <line x1="1000" y1="172" x2="1000" y2="198" stroke="#8e8e93" stroke-width="2" marker-start="url(#a)" marker-end="url(#a)"/>
+
+  <!-- proxy -->
+  <rect x="590" y="286" width="540" height="200" rx="18" fill="#fff" stroke="#0071e3" stroke-width="2.5"/>
+  <text x="612" y="318" font-size="18" font-weight="600" fill="#0071e3">AirPodsHci proxy service</text>
+  <text x="1110" y="318" text-anchor="end" font-size="12" fill="#6e6e73">every Bluetooth packet passes through</text>
+  <g font-size="14" fill="#1d1d1f">
+    <rect x="610" y="336" width="160" height="132" rx="12" fill="#f5f9ff"/>
+    <text x="622" y="360" font-weight="600">Apple's channel</text>
+    <text x="622" y="382" fill="#6e6e73" font-size="12.5">opens AAP (L2CAP</text>
+    <text x="622" y="399" fill="#6e6e73" font-size="12.5">0x1001) on the</text>
+    <text x="622" y="416" fill="#6e6e73" font-size="12.5">AirPods link: noise</text>
+    <text x="622" y="433" fill="#6e6e73" font-size="12.5">control, ear sensors,</text>
+    <text x="622" y="450" fill="#6e6e73" font-size="12.5">hand-over messages</text>
+
+    <rect x="780" y="336" width="160" height="132" rx="12" fill="#f5f9ff"/>
+    <text x="792" y="360" font-weight="600">"I'm an Apple host"</text>
+    <text x="792" y="382" fill="#6e6e73" font-size="12.5">rewrites the PC's</text>
+    <text x="792" y="399" fill="#6e6e73" font-size="12.5">Device ID to Apple</text>
+    <text x="792" y="416" fill="#6e6e73" font-size="12.5">(0x004C), only on the</text>
+    <text x="792" y="433" fill="#6e6e73" font-size="12.5">AirPods link, in</text>
+    <text x="792" y="450" fill="#6e6e73" font-size="12.5">flight</text>
+
+    <rect x="950" y="336" width="160" height="132" rx="12" fill="#f5f9ff"/>
+    <text x="962" y="360" font-weight="600">Never overfilled</text>
+    <text x="962" y="382" fill="#6e6e73" font-size="12.5">holds Windows to the</text>
+    <text x="962" y="399" fill="#6e6e73" font-size="12.5">radio's buffer count,</text>
+    <text x="962" y="416" fill="#6e6e73" font-size="12.5">so the chip can't</text>
+    <text x="962" y="433" fill="#6e6e73" font-size="12.5">lock up mid-switch</text>
+  </g>
+  <line x1="1000" y1="258" x2="1000" y2="284" stroke="#8e8e93" stroke-width="2" marker-start="url(#a)" marker-end="url(#a)"/>
+  <path d="M720 172 V284" stroke="#0071e3" stroke-width="2" fill="none" marker-start="url(#b)" marker-end="url(#b)"/>
+  <text x="730" y="236" font-size="12" fill="#0071e3">named pipe</text>
+
+  <rect x="590" y="510" width="260" height="62" rx="16" fill="#f2f2f7"/>
+  <text x="610" y="538" font-size="15" font-weight="600" fill="#1d1d1f">The PC's own Bluetooth radio</text>
+  <text x="610" y="558" font-size="12" fill="#6e6e73">e.g. Intel AX210</text>
+  <rect x="870" y="510" width="260" height="62" rx="16" fill="#f2f2f7"/>
+  <text x="890" y="538" font-size="15" font-weight="600" fill="#1d1d1f">WinUSB (built into Windows)</text>
+  <text x="890" y="558" font-size="12" fill="#6e6e73">own driver restored on every exit</text>
+  <line x1="1000" y1="488" x2="1000" y2="508" stroke="#8e8e93" stroke-width="2" marker-start="url(#a)" marker-end="url(#a)"/>
+  <line x1="852" y1="541" x2="868" y2="541" stroke="#8e8e93" stroke-width="2" marker-start="url(#a)" marker-end="url(#a)"/>
+
+  <path d="M472 360 C 520 360, 520 541, 588 541" stroke="#8e8e93" stroke-width="2.5" fill="none" stroke-dasharray="6 5" marker-start="url(#a)" marker-end="url(#a)"/>
+  <text x="482" y="470" font-size="12" fill="#6e6e73">radio link</text>
+</svg>
