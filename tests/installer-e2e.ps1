@@ -54,3 +54,4 @@ if (Test-Path $pf) { "        left in Program Files: $((Get-ChildItem $pf).Name 
 
 if ($script:bad) { throw "$($script:bad) check(s) failed" }
 'All installer checks passed.'
+exit 0      # not schtasks' last exit code
