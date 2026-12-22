@@ -163,8 +163,8 @@ microphone, and changes between them when an app opens the mic. PodPC keeps the 
 on when a call app is using the mic, and turns it off about 30 seconds after the call. During the call itself you
 still get Windows' normal call quality.
 
-With the basic app this on/off switching has been tested. **Real calls through the optional proxy haven't been
-tested yet.** If calls matter to you, start with the basic app, and please
+With the basic app this on/off switching has been tested. **With the optional proxy, the microphone works in
+short tests, but no full call has been made yet.** If calls matter to you, start with the basic app, and please
 [report](../../issues) how they go.
 
 ### Does it do Spatial Audio?
@@ -222,7 +222,8 @@ The log is `podpc.log`, also reachable from tray › Open log.
 
 ## Known limitations
 
-- Calls (the AirPods microphone) haven't been tested with the proxy installed.
+- Calls are only lightly tested with the proxy installed: the microphone works in short tests, but no full call
+  has been made yet.
 - The iPhone banner says "Mac" (see the FAQ).
 - One Bluetooth adapter at a time for the proxy, and only a whole USB device, not one function of a
   composite device.
