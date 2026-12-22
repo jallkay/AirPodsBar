@@ -45,7 +45,7 @@ PodPC fixes that.
 | AirPods mic switched on only for calls (Teams, Zoom, Meet, Discord...) | ✓ | ✓ |
 | Noise control: Noise Cancellation, Transparency, Adaptive, Off | | ✓ |
 | Your iPhone shows **"Moved to Mac"** when the PC takes them | | ✓ |
-| Switch in about 1 s while staying linked to both devices, like Apple's own switching | | ✓ |
+| Take the AirPods in a few seconds (usually 2-5 s) without unpairing or opening Settings, and tell the iPhone | | ✓ |
 
 ## Install
 

@@ -9,6 +9,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
+using System.Linq;
 using System.Text;
 using System.Threading;
 
@@ -214,10 +215,18 @@ sealed class AapState
             case 0x1D:      // device info: NUL-separated strings (name, model number, manufacturer, serials, firmware ...)
                 var parts = Encoding.UTF8.GetString(p, 6, p.Length - 6).Split('\0');
                 var vals = new List<string>();
-                foreach (var s in parts) if (s.Trim().Length > 0) vals.Add(s.Trim());
-                if (vals.Count > 0) Name = vals[0];
-                if (vals.Count > 1) Model = vals[1];
-                if (vals.Count > 7) Firmware = vals[7];
+                // Length and count bytes sit between the strings, so drop control characters and one-letter leftovers,
+                // and find the model number ("A3454") by its shape, not by counting fields.
+                foreach (var s in parts)
+                {
+                    string t = new string(s.Where(c => !char.IsControl(c) && c != '\uFFFD').ToArray()).Trim();
+                    if (t.Length > 1) vals.Add(t);
+                }
+                int mi = vals.FindIndex(v => System.Text.RegularExpressions.Regex.IsMatch(v, @"^A\d{4}$"));
+                if (mi >= 0) Model = vals[mi];
+                if (mi != 0 && vals.Count > 0) Name = vals[0];
+                string fw = vals.Skip(mi + 1).FirstOrDefault(v => System.Text.RegularExpressions.Regex.IsMatch(v, @"^\d+(\.\d+){2,}$|^\d[A-Z]\d+[a-z]?$"));
+                if (fw != null) Firmware = fw;
                 Fire("info"); break;
             case 0x31:      // proximity keys: [6] count, then [type][?][len][?][key]; type 01 IRK, 04 encryption key
                 if (p.Length < 7) return;

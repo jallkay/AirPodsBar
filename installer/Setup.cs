@@ -466,7 +466,7 @@ class SetupForm : Form
 
         startup.Text = "Start PodPC when I sign in"; startup.Checked = true; startup.SetBounds(x, y, w, 26); Add(startup); y += 32;
         mic.Text = "Use the AirPods microphone for calls (Teams, Zoom, Discord...)"; mic.Checked = true; mic.SetBounds(x, y, w, 26); Add(mic); y += 32;
-        proxy.Text = "Mac-style hand-over: \u201CMoved to Mac\u201D, noise control, 1-second switching";
+        proxy.Text = "Mac-style hand-over: \u201CMoved to Mac\u201D, noise control, faster switching";
         proxy.SetBounds(x, y, w, 26); Add(proxy); y += 28;
         proxyNote.SetBounds(x + 20, y, w - 20, 74); proxyNote.Font = Small; proxyNote.ForeColor = Color.FromArgb(95, 95, 105); Add(proxyNote); y += 80;
         btLabel.SetBounds(x + 20, y, w - 20, 20); btLabel.Font = Small; Add(btLabel); y += 30;
