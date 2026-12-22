@@ -493,7 +493,9 @@ class SetupForm : Form
         if (pods.Count > 0)
         {
             podsLabel.Text = pods.Count == 1 ? "Your AirPods:" : "Which AirPods? (" + pods.Count + " are paired)";
-            podsBox.SelectedIndex = 0; podsBox.Visible = true; pairLink.Visible = false;
+            string used = Installer.CurrentMac();       // updating: start on the pair that's already in use
+            int at = used == null ? -1 : pods.FindIndex(x => x.Mac == used);
+            podsBox.SelectedIndex = Math.Max(0, at); podsBox.Visible = true; pairLink.Visible = false;
         }
         else
         {
@@ -653,6 +655,17 @@ static class Installer
         }
     }
 
+    // The AirPods the installed app uses, or null on a first install.
+    public static string CurrentMac()
+    {
+        try
+        {
+            string l = File.ReadAllLines(Path.Combine(SetupInfo.AppDir, "settings.txt")).FirstOrDefault(x => x.StartsWith("mac="));
+            return l == null ? null : l.Substring(4).Trim().Replace(":", "").ToUpperInvariant();
+        }
+        catch { return null; }
+    }
+
     // Sets one key in the app's settings.txt, keeping everything else (the app rewrites the file in its own order).
     static void SetSetting(string key, string value)
     {
@@ -663,7 +676,7 @@ static class Installer
     }
 
     // PodPCSetup --install --mac 001122334455 [--model 2027] [--colour red] [--no-startup] [--mic] [--handover] [--no-launch]
-    // No window. Without --mac it uses the AirPods if exactly one pair is paired. Exit code 0 = everything installed;
+    // No window. Without --mac it uses the only paired AirPods, or the ones the installed app uses. Exit code 0 = everything installed;
     // 3 = no (single) pair found; 4 = permission declined; otherwise the admin step's code. With 4 or above the basic
     // app is still installed, except when upgrading from AirPodsBar: then nothing changes.
     public static int InstallQuiet(string[] args)
@@ -672,6 +685,7 @@ static class Installer
         Func<string, bool> has = n => Array.IndexOf(args, n) >= 0;
         var paired = Probe.FindAirPods();
         string mac = (arg("--mac") ?? "").Replace(":", "").Replace("-", "").ToUpperInvariant();
+        if (mac == "" && paired.Count != 1) mac = CurrentMac() ?? "";
         PairedPods p = mac == "" ? (paired.Count == 1 ? paired[0] : null) : paired.FirstOrDefault(x => x.Mac == mac);
         if (p == null)
         {
