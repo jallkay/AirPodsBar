@@ -20,6 +20,14 @@ Set-Content "$startup\AirPods.lnk" 'old'
 schtasks.exe /create /f /tn '\AirPodsBar\HandsFree On' /tr 'cmd /c exit' /sc once /st 00:00 | Out-Null
 Check 'old task is there to begin with' (Test-Task '\AirPodsBar\HandsFree On')
 
+'== an old service that can not be removed: nothing may change'
+sc.exe create AirPodsBarHci binPath= "$env:WINDIR\System32\where.exe" | Out-Null
+$rc = Invoke-Setup '--install --mac 001122334455 --handover'
+Check "setup stops with code 40 (got $rc)" ($rc -eq 40)
+Check 'old app still in place, new one not installed' ((Test-Path "$app\AirPodsBar.exe") -and -not (Test-Path "$app\PodPC.exe"))
+Check 'old startup entry still there' (Test-Path "$startup\AirPods.lnk")
+sc.exe delete AirPodsBarHci | Out-Null; Start-Sleep 2
+
 '== upgrade to PodPC'
 $rc = Invoke-Setup '--install --mac 001122334455 --model 202D --colour red --mic'
 Check "setup exit code 0 (got $rc)" ($rc -eq 0)

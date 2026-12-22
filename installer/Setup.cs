@@ -555,10 +555,8 @@ class SetupForm : Form
             var done = new List<string>(); var problems = new List<string>();
             try
             {
-                Say("Installing PodPC\u2026");
-                Installer.InstallUser(p, wantStartup);
-                done.Add("PodPC installed");
-
+                // Permission first: if an upgrade from AirPodsBar is declined or its service won't go, the old
+                // app and service must stay together, because the new app can't talk to the old service.
                 if (wantMic || wantProxy || oldInstall)
                 {
                     Say(wantProxy ? "Setting up Mac-style hand-over. Your Bluetooth devices will reconnect in a few seconds\u2026" : "Setting up the microphone\u2026");
@@ -566,23 +564,32 @@ class SetupForm : Form
                     using (var id = WindowsIdentity.GetCurrent()) sid = id.User.Value;
                     string a = "--admin --mac " + p.Mac + " --sid " + sid + (wantMic ? " --handsfree" : "") + (wantProxy ? " --proxy" : "");
                     int? rc = Run.Elevated(a);
+                    if (oldInstall && (rc == null || rc == 40 || rc == 41))
+                    {
+                        problems.Add(rc == null ? "Upgrading from AirPodsBar needs permission to replace its service. Nothing was changed, and AirPodsBar still works. Run setup again when you're ready."
+                                                : AdminProblem(rc.Value) + "\r\n\r\nPodPC wasn't installed.\r\n\r\nDetails:\r\n" + Run.AdminLogTail(12));
+                        Say("Nothing was changed.");
+                        return;
+                    }
                     if (rc == null) problems.Add("You declined the permission prompt, so the microphone and hand-over options weren't set up. Run setup again to add them.");
                     else if (rc == 0) { if (wantMic) done.Add("microphone for calls"); if (wantProxy) done.Add("Mac-style hand-over"); }
                     else problems.Add(AdminProblem(rc.Value) + "\r\n\r\nDetails:\r\n" + Run.AdminLogTail(12));
                 }
 
+                Say("Installing PodPC\u2026");
+                Installer.InstallUser(p, wantStartup);
+                done.Insert(0, "PodPC installed");
                 Installer.Launch(p);
                 Say(problems.Count == 0 ? "Done: " + string.Join(", ", done) + ".\r\nPodPC is in the system tray (click ^ by the clock if you can't see it)." : "Installed, with a problem:");
             }
             catch (Exception e) { problems.Add(e.Message); Say("Setup failed."); }
-
-            BeginInvoke(new Action(() =>
+            finally { BeginInvoke(new Action(() =>
             {
                 UseWaitCursor = false; busy = false;
                 close.Text = "Close"; close.Enabled = true; AcceptButton = close;
                 if (problems.Count > 0)
                     MessageBox.Show(this, string.Join("\r\n\r\n", problems), "PodPC setup", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-            }));
+            })); }
         }) { IsBackground = true }.Start();
     }
 
@@ -656,8 +663,9 @@ static class Installer
     }
 
     // PodPCSetup --install --mac 001122334455 [--model 2027] [--colour red] [--no-startup] [--mic] [--handover] [--no-launch]
-    // No window. Without --mac it uses the AirPods if exactly one pair is paired. Exit code 0 = installed;
-    // 3 = no (single) pair found; 4 = permission declined; otherwise the admin step's code.
+    // No window. Without --mac it uses the AirPods if exactly one pair is paired. Exit code 0 = everything installed;
+    // 3 = no (single) pair found; 4 = permission declined; otherwise the admin step's code. With 4 or above the basic
+    // app is still installed, except when upgrading from AirPodsBar: then nothing changes.
     public static int InstallQuiet(string[] args)
     {
         Func<string, string> arg = n => { int i = Array.IndexOf(args, n); return i >= 0 && i + 1 < args.Length ? args[i + 1] : null; };
@@ -675,18 +683,20 @@ static class Installer
         string colour = arg("--colour") ?? arg("--color");
         if (colour != null) { if (!Regex.IsMatch(colour, "^[A-Za-z]{2,12}$")) return 2; p.Colour = colour.ToLowerInvariant(); }
 
-        InstallUser(p, !has("--no-startup"));
-        if (has("--mic") || has("--handover") || Probe.OldInstall())
+        int result = 0;
+        bool old = Probe.OldInstall();
+        if (has("--mic") || has("--handover") || old)     // permission first, as in the window
         {
             string admin = "--admin --mac " + p.Mac;
             if (has("--mic")) admin += " --handsfree --sid " + WindowsIdentity.GetCurrent().User.Value;
             if (has("--handover")) admin += " --proxy";
             int? rc = Run.Elevated(admin);
-            if (rc == null) return 4;
-            if (rc != 0) return rc.Value;
+            result = rc ?? 4;
+            if (old && (rc == null || rc == 40 || rc == 41)) return result;     // nothing changed
         }
+        InstallUser(p, !has("--no-startup"));
         if (!has("--no-launch")) Launch(p);
-        return 0;
+        return result;
     }
 
     public static void Launch(PairedPods p)
