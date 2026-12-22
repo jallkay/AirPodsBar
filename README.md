@@ -4,7 +4,7 @@
 Windows 11 tray app that switches your AirPods between your iPhone and your PC automatically. It shows
 AirPods battery, case and in-ear status in an Apple-style popup. With the optional protocol proxy it
 also gets noise control, ear detection, 1% battery, and the iPhone's own **"Moved to Mac"** handover
-banner. No kernel driver, no Test Mode, no BIOS or Secure Boot changes.
+banner. The basic app installs no drivers. No Test Mode, no BIOS or Secure Boot changes.
 
 *PodPC was called AirPodsBar until December 2026. Old links redirect here.*
 
@@ -53,20 +53,25 @@ PodPC fixes that.
 
 1. Pair your AirPods with Windows: *Settings › Bluetooth & devices › Add device*. Keep them paired
    with your iPhone too.
-2. Download the zip from the [latest release](../../releases/latest) and unzip it. (Release v0.9.0 predates
-   the rename, so its files are still called `AirPodsBar.exe` and `AirPodsHci.exe`.) Or build
-   it yourself: run `build.cmd`, which uses the C# compiler built into Windows, so no SDK is needed.
-3. Run `install-startup.ps1` in PowerShell. It copies the app to `%USERPROFILE%\.airpods-autoswitch\app`,
-   starts it at login and launches it. Pass `-Mac A1B2C3D4E5F6` if you have more than one pair of AirPods.
-4. Optional, for the AirPods mic on calls: run `setup-handsfree.ps1` once from an **elevated** PowerShell.
+2. Download **PodPCSetup.exe** from the [latest release](../../releases/latest) and run it.
+3. Pick your AirPods and what you want. The basic app needs no admin rights; the microphone and the
+   Mac-style hand-over ask for permission once. If you had AirPodsBar, setup replaces it.
 
-Windows SmartScreen may warn about an unsigned app. Choose *More info › Run anyway*, or build from source.
+To remove it: *Settings › Apps › Installed apps › PodPC*.
+
+Windows SmartScreen will probably warn you, because the file isn't signed with a paid certificate. See
+[How do I know the download is safe?](#how-do-i-know-the-download-is-safe) before you choose
+*More info › Run anyway*. You can also build it yourself: `build-setup.cmd` uses the C# compiler built into
+Windows, so no SDK is needed.
 
 ### 2. The AAP proxy (optional: noise control, "Moved to Mac", fast switching)
 
+This is the *Mac-style hand-over* box in setup. The commands below do the same by hand.
+
 Windows doesn't let apps open the Bluetooth channel AirPods use for Apple's protocol (AAP). The proxy gets
-around this without a driver. It moves your Bluetooth radio to Windows' own Microsoft-signed WinUSB
-driver and hands it back to Windows as a virtual adapter through [usbip-win2](https://github.com/vadimgrn/usbip-win2).
+around this without a driver of its own. It moves your Bluetooth radio to Windows' own Microsoft-signed WinUSB
+driver and hands it back to Windows as a virtual adapter through [usbip-win2](https://github.com/vadimgrn/usbip-win2), whose two kernel drivers are
+signed by Microsoft.
 Everything else on Bluetooth keeps working. Only the AirPods link is touched.
 
 ```
@@ -132,7 +137,40 @@ Yes, with the AAP proxy installed: tray menu › Noise control, or `PodPC anc|tr
 Yes, with the proxy. iOS shows a device type rather than the PC's name, so it reads "Moved to Mac".
 
 ### Does it need a driver, Test Mode or Secure Boot changes?
-No. It uses only Microsoft-signed components: WinUSB, which is built into Windows, and usbip-win2.
+The basic app installs no drivers. The optional proxy uses two sets: WinUSB, which is built into Windows, and
+[usbip-win2](https://github.com/vadimgrn/usbip-win2), an open-source project whose two kernel drivers are signed
+by Microsoft. Because they're signed, you never need Test Mode, and Secure Boot stays on.
+
+*Earlier versions of this page said "no kernel driver". That was wrong for the optional proxy.*
+
+### How do I know the download is safe?
+You don't have to take my word for it:
+- **All the code is here**, and it's plain C# with no packages pulled in from elsewhere.
+- **GitHub builds the download, not my laptop.** Each release from v0.10 on is compiled from this repository on
+  GitHub's servers, and the [build log](../../actions) is public. The same run installs PodPC on a clean
+  Windows machine, upgrades it from the old version and uninstalls it.
+- **You can check that your file is the one GitHub built:**
+  `gh attestation verify PodPCSetup.exe --repo jallkay/PodPC`. Its SHA-256 is in `SHA256SUMS.txt` too.
+- It has no accounts, ads or telemetry. Problem reports are saved to your Desktop and go nowhere unless you
+  send them.
+
+If you'd rather be careful, install only the basic app first: it runs without admin rights and changes nothing
+in Windows.
+
+### Windows audio breaks when my AirPods switch to hands-free. Does this help?
+It's designed to avoid the switch that sets it off. Windows can use AirPods for good-quality stereo or for the
+microphone, and changes between them when an app opens the mic. PodPC keeps the microphone side turned off, turns it
+on when a call app is using the mic, and turns it off about 30 seconds after the call. During the call itself you
+still get Windows' normal call quality.
+
+With the basic app this on/off switching has been tested. **Real calls through the optional proxy haven't been
+tested yet.** If calls matter to you, start with the basic app, and please
+[report](../../issues) how they go.
+
+### Does it do Spatial Audio?
+No. Apple renders Spatial Audio on the iPhone, iPad or Mac, not in the AirPods, so there's nothing for a PC to switch
+on. *Windows Sonic for Headphones* (Settings › System › Sound › your AirPods) works with any headphones, but it has
+no head tracking.
 
 ### Is it safe? Can I undo it?
 The basic app changes nothing in Windows. The proxy backs up the Bluetooth driver first, restores it on
@@ -147,7 +185,12 @@ Case", and the headphones drawn in their colour, including the (PRODUCT)RED edit
 Digital Crown and red cushions). Set `colour=` in settings, or pick it in the installer. Nobody has
 published which bits of the AirPods Max broadcast mean "on your head", so PodPC can learn them: tray ›
 **Teach PodPC about these headphones** takes a minute (on, off, into the Smart Case) and saves what it
-finds.
+finds. AirPods Max support hasn't been tried on real AirPods Max yet.
+
+<p align="center">
+  <img src="docs/images/popup-max-red.png" width="380" alt="PodPC popup for AirPods Max (PRODUCT)RED: silver headphones with a red Digital Crown, 90% battery, on head">
+  <img src="docs/images/popup-max-midnight.png" width="380" alt="PodPC popup for AirPods Max in Midnight, light mode">
+</p>
 
 ### Something isn't working. How do I report it?
 Tray › **Report a problem**. Say what happened in a sentence, and PodPC saves a zip to your Desktop with
@@ -179,6 +222,7 @@ The log is `podpc.log`, also reachable from tray › Open log.
 
 ## Known limitations
 
+- Calls (the AirPods microphone) haven't been tested with the proxy installed.
 - The iPhone banner says "Mac" (see the FAQ).
 - One Bluetooth adapter at a time for the proxy, and only a whole USB device, not one function of a
   composite device.

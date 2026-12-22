@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PodPC – AirPods automatic switching, battery and noise control for Windows</title>
-<meta name="description" content="Free, open-source Windows 11 app that switches AirPods automatically between your iPhone and PC, shows AirPods battery for each bud and the case, and adds noise control and the iPhone's “Moved to Mac” banner. No kernel driver, no Test Mode.">
+<meta name="description" content="Free, open-source Windows 11 app that switches AirPods automatically between your iPhone and PC, shows AirPods battery for each bud and the case, and adds noise control and the iPhone's “Moved to Mac” banner. No Test Mode or BIOS changes.">
 <link rel="canonical" href="https://jallkay.github.io/PodPC/">
 <meta property="og:type" content="website">
 <meta property="og:title" content="PodPC – AirPods automatic switching for Windows">
@@ -41,7 +41,7 @@
     { "@type": "Question", "name": "Can I change AirPods noise cancellation or Transparency mode on Windows?",
       "acceptedAnswer": { "@type": "Answer", "text": "Yes, with PodPC's optional AAP proxy: Noise Cancellation, Transparency, Adaptive and Off from the tray menu or command line." } },
     { "@type": "Question", "name": "Does it need a driver, Test Mode or Secure Boot changes?",
-      "acceptedAnswer": { "@type": "Answer", "text": "No. It uses only Microsoft-signed components (WinUSB, built into Windows) and usbip-win2, and every change is reversible." } }
+      "acceptedAnswer": { "@type": "Answer", "text": "The basic app installs no drivers. The optional proxy uses WinUSB, which is built into Windows, and usbip-win2, whose drivers are signed by Microsoft, so Test Mode is never needed and Secure Boot stays on. Every change is reversible." } }
   ]
 }
 </script>
@@ -72,7 +72,7 @@
 <body>
 <main>
   <h1>AirPods automatic switching for Windows.</h1>
-  <p class="lead">PodPC makes AirPods work with a Windows PC the way they work with a Mac. They move between your iPhone and your PC on their own. You see battery for each bud and the case, switch noise control, and your iPhone says “Moved to Mac”. Free and open source, with no driver and no Test Mode.</p>
+  <p class="lead">PodPC makes AirPods work with a Windows PC the way they work with a Mac. They move between your iPhone and your PC on their own. You see battery for each bud and the case, switch noise control, and your iPhone says “Moved to Mac”. Free and open source, with no Test Mode or BIOS changes.</p>
   <div class="btns">
     <a class="btn" href="https://github.com/jallkay/PodPC/releases/latest">Download for Windows</a>
     <a class="btn alt" href="https://github.com/jallkay/PodPC">View on GitHub</a>
@@ -102,7 +102,7 @@
     <tr><td>“Moved to Mac” banner, ~1 s switching</td><td class="c"></td><td class="c">✓</td></tr>
     <tr><td>Admin rights</td><td class="c">no</td><td class="c">once, to install</td></tr>
   </table>
-  <p>The proxy lets Windows talk Apple's accessory protocol (AAP) over your PC's own Bluetooth radio, using only Microsoft-signed parts: WinUSB and <a href="https://github.com/vadimgrn/usbip-win2">usbip-win2</a>. It backs up your Bluetooth driver first and restores it on every exit. <code>PodPCProxy.exe --uninstall-service</code> removes it.</p>
+  <p>The proxy lets Windows talk Apple's accessory protocol (AAP) over your PC's own Bluetooth radio, using WinUSB, which is built into Windows, and the Microsoft-signed drivers from <a href="https://github.com/vadimgrn/usbip-win2">usbip-win2</a>. It backs up your Bluetooth driver first and restores it on every exit. <code>PodPCProxy.exe --uninstall-service</code> removes it.</p>
 
   <h2>Questions</h2>
   <h3>Can AirPods automatically switch between an iPhone and a Windows PC?</h3>

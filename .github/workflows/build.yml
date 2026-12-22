@@ -1,0 +1,68 @@
+# Builds PodPC from this repository on GitHub's machines, tests the installer on a clean Windows,
+# and for a version tag publishes the result with a build attestation, so anyone can check that the
+# download came from this source: gh attestation verify PodPCSetup.exe --repo jallkay/PodPC
+name: build
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        shell: cmd
+        run: build-setup.cmd
+      - name: Service self-tests
+        shell: cmd
+        run: PodPCProxy.exe --selftest
+      - name: Checksums
+        shell: pwsh
+        run: |
+          Get-FileHash PodPCSetup.exe, PodPC.exe, PodPCProxy.exe -Algorithm SHA256 |
+            ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Tee-Object SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PodPC
+          path: |
+            PodPCSetup.exe
+            PodPC.exe
+            PodPCProxy.exe
+            SHA256SUMS.txt
+          if-no-files-found: error
+  installer-test:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: PodPC, path: . }
+      - name: Install, upgrade, uninstall
+        shell: powershell
+        run: .\tests\installer-e2e.ps1
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build, installer-test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: PodPC, path: out }
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: 'out/*.exe'
+      - name: Publish
+        env: { GH_TOKEN: '${{ github.token }}' }
+        run: |
+          gh release create "$GITHUB_REF_NAME" out/PodPCSetup.exe out/SHA256SUMS.txt \
+            --title "PodPC ${GITHUB_REF_NAME#v}" --notes-file docs/releases/"$GITHUB_REF_NAME".md --verify-tag

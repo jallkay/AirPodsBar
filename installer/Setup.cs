@@ -36,6 +36,12 @@ using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
+[assembly: AssemblyTitle("PodPC Setup")]
+[assembly: AssemblyProduct("PodPC")]
+[assembly: AssemblyCompany("jallkay")]
+[assembly: AssemblyDescription("Open source: https://github.com/jallkay/PodPC")]
+[assembly: AssemblyVersion("0.10.0.0")]
+
 static class SetupInfo
 {
     public const string Version = "0.10.0";
@@ -525,7 +531,7 @@ class SetupForm : Form
     void UpdateNotes()
     {
         proxyNote.Text = "Runs your Bluetooth adapter through a small local proxy so Windows can talk to the AirPods in Apple's own protocol. "
-            + "Installs usbip-win2 (open source) and a Windows service. No kernel driver or Test Mode; uninstalling puts your original Bluetooth driver back.";
+            + "Installs usbip-win2 (open source) and a Windows service. Its drivers are signed by Microsoft, so no Test Mode. Uninstalling puts your original Bluetooth driver back.";
         bool admin = mic.Checked || proxy.Checked || oldInstall;
         install.Text = admin ? "Install\u2026" : "Install";
         if (!busy && pods.Count > 0)
@@ -649,6 +655,40 @@ static class Installer
         File.WriteAllLines(f, lines);
     }
 
+    // PodPCSetup --install --mac 001122334455 [--model 2027] [--colour red] [--no-startup] [--mic] [--handover] [--no-launch]
+    // No window. Without --mac it uses the AirPods if exactly one pair is paired. Exit code 0 = installed;
+    // 3 = no (single) pair found; 4 = permission declined; otherwise the admin step's code.
+    public static int InstallQuiet(string[] args)
+    {
+        Func<string, string> arg = n => { int i = Array.IndexOf(args, n); return i >= 0 && i + 1 < args.Length ? args[i + 1] : null; };
+        Func<string, bool> has = n => Array.IndexOf(args, n) >= 0;
+        var paired = Probe.FindAirPods();
+        string mac = (arg("--mac") ?? "").Replace(":", "").Replace("-", "").ToUpperInvariant();
+        PairedPods p = mac == "" ? (paired.Count == 1 ? paired[0] : null) : paired.FirstOrDefault(x => x.Mac == mac);
+        if (p == null)
+        {
+            if (!Regex.IsMatch(mac, "^[0-9A-F]{12}$")) return 3;
+            p = new PairedPods { Mac = mac, Model = "2027", Name = "AirPods" };
+        }
+        string model = arg("--model");
+        if (model != null) { if (!Regex.IsMatch(model, "^[0-9A-Fa-f]{4}$")) return 2; p.Model = model.ToUpperInvariant(); }
+        string colour = arg("--colour") ?? arg("--color");
+        if (colour != null) { if (!Regex.IsMatch(colour, "^[A-Za-z]{2,12}$")) return 2; p.Colour = colour.ToLowerInvariant(); }
+
+        InstallUser(p, !has("--no-startup"));
+        if (has("--mic") || has("--handover") || Probe.OldInstall())
+        {
+            string admin = "--admin --mac " + p.Mac;
+            if (has("--mic")) admin += " --handsfree --sid " + WindowsIdentity.GetCurrent().User.Value;
+            if (has("--handover")) admin += " --proxy";
+            int? rc = Run.Elevated(admin);
+            if (rc == null) return 4;
+            if (rc != 0) return rc.Value;
+        }
+        if (!has("--no-launch")) Launch(p);
+        return 0;
+    }
+
     public static void Launch(PairedPods p)
     {
         Process.Start(new ProcessStartInfo(SetupInfo.AppExe, "--mac " + p.Mac + " --model " + p.Model + " --show") { WorkingDirectory = SetupInfo.AppDir, UseShellExecute = false });
@@ -701,6 +741,7 @@ static class SetupProgram
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         if (Array.IndexOf(args, "--uninstall") >= 0) return Installer.Uninstall(Array.IndexOf(args, "--quiet") >= 0);
+        if (Array.IndexOf(args, "--install") >= 0) return Installer.InstallQuiet(args);
         int snap = Array.IndexOf(args, "--snapshot");   // for checking the layout: draw the window to a PNG and exit
         if (snap >= 0 && snap + 1 < args.Length)
         {
