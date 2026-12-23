@@ -791,6 +791,26 @@ class Popup : Window
         smartRow.Root.Visibility = setLine.Visibility = smartState == 0 ? Visibility.Collapsed : Visibility.Visible;
     }
 
+    // self-test: clicks through the settings page of a card shown off-screen
+    public string ClickThrough()
+    {
+        var log = new System.Collections.Generic.List<string>();
+        AutoSwitched += on => log.Add("auto " + on); SmartSwitched += on => log.Add("smart " + on);
+        ReportClicked += () => log.Add("report"); ModeClicked += m => log.Add("mode " + m);
+        Action<UIElement> click = e => e.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice, 0, MouseButton.Left) { RoutedEvent = UIElement.MouseLeftButtonUpEvent });
+        SetModes(true, 2, false, true); SetSettings(true, false, 1);
+        Left = Top = -5000; Opacity = 0; Show(); UpdateLayout(); double h = ActualHeight;
+        click(modeBtn[3]);
+        click(gear); UpdateLayout(); log.Add(settingsOpen && setPane.IsVisible && !mainPane.IsVisible ? "open" : "NOT OPEN");
+        log.Add(Math.Abs(ActualHeight - h) < 1 ? "same size" : "size " + h + " -> " + ActualHeight);
+        click(autoRow.Root); click(smartRow.Root); click(reportLink);
+        SetSettings(false, false, 2); click(smartRow.Root);         // greyed out: must do nothing
+        SetSettings(false, true, 1); log.Add(!autoRow.On && smartRow.On ? "shows false/true" : "WRONG STATE");
+        click(backBtn); log.Add(!settingsOpen && mainPane.IsVisible && !setPane.IsVisible ? "closed" : "NOT CLOSED");
+        Close();
+        return string.Join(", ", log);
+    }
+
     public void ShowSettings() { OpenSettings(true); ShowNear(true, 30); }
 
     void OpenSettings(bool open)

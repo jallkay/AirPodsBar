@@ -100,7 +100,7 @@ partial class App
             if (!keysRequested)
             {
                 keysRequested = true;
-                if (fpIrk == null) link.Send(AapPackets.RequestProximityKeys());
+                link.Send(AapPackets.RequestProximityKeys());       // every start: they change if the AirPods are reset
             }
             if (TakePending) { var w = pendingTakeWhy; System.Threading.Tasks.Task.Run(() => SendTakeSignals(w)); }
         }
@@ -158,7 +158,11 @@ partial class App
                 if (popup.IsVisible) RenderPopup();
                 break;
             case "keys":
-                if (aap.Irk != null && aap.EncKey != null) { fpIrk = aap.Irk; fpEnc = aap.EncKey; SaveSettings(); Log("proximity keys saved (exact identity + 1% battery from BLE)"); }
+                if (aap.Irk != null && aap.EncKey != null) 
+                {
+                    bool same = fpIrk != null && BitConverter.ToString(fpIrk) == BitConverter.ToString(aap.Irk);
+                    if (!same) { fpIrk = aap.Irk; fpEnc = aap.EncKey; keyHit = false; SaveSettings(); Log("your AirPods' identity key saved"); }
+                }
                 break;
             case "conversation":
                 OnTalking(now);
@@ -451,18 +455,20 @@ partial class App
     AudioRouting.Silence silence; DateTime silenceTriedAt = DateTime.MinValue; volatile string micAnyApp;
     void KeepAwake()
     {
-        var now = DateTime.Now; string want = null, why = null;
+        var now = DateTime.Now; string want = null, why = null; bool call = false;
         if (hfIsOn && linkedHere && (micCallApp != null || (hfMode == "on" && micAnyApp != null)))
         {
             // The AirPods end a call the PC sends no sound into after ~3 s.
             if (silence != null && silenceCall && !silence.Ended) return;
             if ((now - silenceTriedAt).TotalSeconds < 2) return;
-            string hc; AudioRouting.FindHandsFree(container, out want, out hc); why = "call link kept open";
+            // Newer Windows 11 gives the AirPods one output that switches between music and calls by itself.
+            string hc; AudioRouting.FindHandsFree(container, out want, out hc); if (hc != null && want == null) want = podsEp;
+            call = true; why = "call link kept open";
         }
         else if (podsActive && wasConnected && (now - lastSound).TotalMinutes < 3 && Popup.FullScreenBusy()) { want = podsEp; why = "kept awake for the full-screen app"; }
-        if (silence != null && (silence.Ended || silence.Id != want)) { silence.Stop(); silence = null; }
+        if (silence != null && (silence.Ended || silence.Id != want || silenceCall != call)) { silence.Stop(); silence = null; }
         if (want == null || silence != null || (now - silenceTriedAt).TotalSeconds < 2) return;
-        silenceTriedAt = now; silenceCall = want != podsEp;
+        silenceTriedAt = now; silenceCall = call;
         silence = new AudioRouting.Silence(want);
         Log(why);
     }

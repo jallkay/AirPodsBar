@@ -54,6 +54,28 @@ partial class App
 
         ok("Smart listening: Pro 3 yes, AirPods 3 no", make(0x2027).SmartState == 1 && make(0x2013).SmartState == 0);
         p = make(0x2027); p.serviceUp = false; ok("without the hand-over service it says so", p.SmartState == 2);
+        string ui = new Popup().ClickThrough();
+        ok("settings page: " + ui, ui == "mode 4, open, same size, auto False, smart True, report, shows false/true, closed");
+
+        // every setting survives being saved and read back, with an ignore= line in the middle and one broken line
+        string td = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "podpc-selftest-" + Guid.NewGuid().ToString("N")); System.IO.Directory.CreateDirectory(td);
+        string set = System.IO.Path.Combine(td, "settings.txt");
+        var w1 = new App { dir = td, mac = "001122334455", model = 0x202D, auto = false, releaseAfter = 77.5, minRssi = -71, earPause = false, earPauseMode = "both", trayBattery = true, hfMode = "on",
+            smartSaved = true, smartPending = true, smartWasMode = 3, smartWasVolume = 1, fpL = 70, fpR = 60, fpC = 20, fpAt = new DateTime(2026, 12, 23, 11, 59, 28), handoffName = "iPad", colour = "red", form = "overear",
+            wornBit = "5:02", smartCaseBit = "8:10", reportDir = "C:\\x", fpIrk = new byte[16], fpEnc = new byte[16] };
+        w1.fpIrk[3] = 9; w1.ignored.Add("Spotify"); w1.SaveSettings();
+        System.IO.File.WriteAllLines(set, new[] { "min_rssi=rubbish" }.Concat(System.IO.File.ReadAllLines(set)));
+        var r1 = new App { dir = td }; r1.LoadSettings();
+        Func<App, string> dump = a => string.Join("|", new object[] { a.mac, a.model, a.auto, a.releaseAfter, a.minRssi, a.earPause, a.earPauseMode, a.trayBattery, a.hfMode, a.smartSaved, a.smartPending, a.smartWasMode, a.smartWasVolume,
+            a.fpL, a.fpR, a.fpC, a.fpAt.Ticks, a.handoffName, a.colour, a.form, a.wornBit, a.smartCaseBit, a.reportDir, a.fpIrk == null ? "" : BitConverter.ToString(a.fpIrk), string.Join(",", a.ignored) });
+        ok("all settings come back after a restart", dump(w1) == dump(r1)); if (dump(w1) != dump(r1)) o.AppendLine("  saved " + dump(w1) + "\r\n  read  " + dump(r1));
+        var r2 = new App { dir = td, mac = "AABBCCDDEEFF" }; r2.LoadSettings(); ok("another pair's key isn't used", r2.fpIrk == null);
+        try { System.IO.Directory.Delete(td, true); } catch { }
+
+        // identity key: the example in the Bluetooth specification (Core, "ah" sample data)
+        var irk = AapLink.Hex("ec0234a357c8ad05341010a60a397d9b"); Array.Reverse(irk);
+        ok("recognises an address by its key", ResolvesTo(irk, 0x7081940dfbaaUL) && !ResolvesTo(irk, 0x7081940dfbabUL));
+
         o.AppendLine(bad == 0 ? "all passed" : bad + " FAILED");
         System.IO.File.WriteAllText(file, o.ToString());
         return bad;

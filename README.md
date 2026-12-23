@@ -193,6 +193,10 @@ No. Apple renders Spatial Audio on the iPhone, iPad or Mac, not in the AirPods, 
 on. *Windows Sonic for Headphones* (Settings › System › Sound › your AirPods) works with any headphones, but it has
 no head tracking.
 
+### Someone else's AirPods are nearby. Will it mix them up?
+With the proxy, no: your AirPods give PodPC their identity key when they connect, and it follows only that pair. Without
+it, PodPC tells pairs apart by battery level and distance, which is right most of the time.
+
 ### Is it safe? Can I undo it?
 The basic app changes nothing in Windows. The proxy backs up the Bluetooth driver first, restores it on
 every exit, and can be removed with one command. See [Install](#install).

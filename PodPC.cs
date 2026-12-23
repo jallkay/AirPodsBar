@@ -477,7 +477,7 @@ partial class App
     string mac = ""; int model = 0;
     bool auto = true, earPause = true; double releaseAfter = 60, unsolicitedRelease = 20, takeAfter = 1.5;
     int minRssi = -72; float threshold = 0.001f;
-    readonly string dir = AppDomain.CurrentDomain.BaseDirectory;
+    string dir = AppDomain.CurrentDomain.BaseDirectory;
 
     // state
     PodState mine; int lastCase = -1;
@@ -502,7 +502,7 @@ partial class App
     string hfMode = "auto";
     volatile string micCallApp; volatile bool hfIsOn, hfKnown;
     DateTime? micSince; DateTime lastMicCall = DateTime.MinValue, hfActionAt = DateTime.MinValue;
-    bool hfBusy, hfAutoOn; string hfApp;
+    bool hfBusy, hfAutoOn, hfWorked = true; string hfApp;
     DateTime callSkipLogged = DateTime.MinValue;
     bool trayBattery;
     string earPauseMode = "one"; DateTime selfMediaUntil = DateTime.MinValue; DateTime hfPolled = DateTime.MinValue;
@@ -698,20 +698,27 @@ partial class App
         catch { }
     }
 
+    // user-added apps in ignore=, kept when the file is rewritten
+    readonly List<string> ignored = new List<string>(); string keysFor = "";
     void LoadSettings()
     {
-        try
-        {
-            foreach (var line in System.IO.File.ReadAllLines(System.IO.Path.Combine(dir, "settings.txt")))
-            {
-                var kv = line.Split(new[] { '=' }, 2); if (kv.Length < 2) continue;
+        string[] lines;
+        try { lines = System.IO.File.ReadAllLines(System.IO.Path.Combine(dir, "settings.txt")); } catch { return; }
+        // One bad line must not cost the others.
+        foreach (var line in lines) try { LoadSetting(line); } catch { Log("settings: couldn't read \"" + line.Split('=')[0] + "\""); }
+        if (keysFor != "" && keysFor != mac) fpIrk = fpEnc = null;          // the saved keys belong to another pair
+    }
+    void LoadSetting(string line)
+    {
+                var kv = line.Split(new[] { '=' }, 2); if (kv.Length < 2 || line.StartsWith("#")) return;
                 string k = kv[0].Trim(), v = kv[1].Trim();
                 if (k == "auto") auto = v == "1";
                 else if (k == "mac" && mac == "") mac = v.Replace(":", "").ToUpperInvariant();
                 else if (k == "model" && model == 0 && v != "") model = Convert.ToInt32(v, 16);
                 else if (k == "release_after") releaseAfter = double.Parse(v, System.Globalization.CultureInfo.InvariantCulture);
-                else if (k == "ignore") foreach (var x in v.Split(',')) if (x.Trim() != "") AudioActivity.Ignore.Add(x.Trim());
-                else if (k == "min_rssi") minRssi = int.Parse(v);
+                else if (k == "ignore") { foreach (var x in v.Split(',')) if (x.Trim() != "") { AudioActivity.Ignore.Add(x.Trim()); ignored.Add(x.Trim()); } }
+                else if (k == "min_rssi") minRssi = int.Parse(v, System.Globalization.CultureInfo.InvariantCulture);
+                else if (k == "keys_for") keysFor = v;
                 else if (k == "ear_pause") earPause = v == "1";
                 else if (k == "ear_pause_mode" && (v == "one" || v == "both")) earPauseMode = v;
                 else if (k == "tray_battery") trayBattery = v == "1";
@@ -742,9 +749,6 @@ partial class App
                     if (p.Length > 3) { fpC = int.Parse(p[3]); fpCAt = DateTime.Now; }
                     fpAt = DateTime.ParseExact(p[2], "yyyyMMddHHmmss", System.Globalization.CultureInfo.InvariantCulture);
                 }
-            }
-        }
-        catch { }
     }
     void SaveSettings()
     {
@@ -753,10 +757,11 @@ partial class App
         {
             System.IO.File.WriteAllText(System.IO.Path.Combine(dir, "settings.txt"),
                 "mac=" + mac + "\r\nmodel=" + model.ToString("X4") + "\r\nauto=" + (auto ? "1" : "0") + "\r\nrelease_after=" + releaseAfter.ToString(System.Globalization.CultureInfo.InvariantCulture) +
-                "\r\nmin_rssi=" + minRssi + "\r\near_pause=" + (earPause ? "1" : "0") + "\r\near_pause_mode=" + earPauseMode + "\r\ntray_battery=" + (trayBattery ? "1" : "0") + "\r\nhands_free=" + hfMode +
+                (ignored.Count > 0 ? "\r\nignore=" + string.Join(",", ignored) : "") +
+                "\r\nmin_rssi=" + minRssi.ToString(System.Globalization.CultureInfo.InvariantCulture) + "\r\near_pause=" + (earPause ? "1" : "0") + "\r\near_pause_mode=" + earPauseMode + "\r\ntray_battery=" + (trayBattery ? "1" : "0") + "\r\nhands_free=" + hfMode +
                 "\r\nsmart=" + (smartSaved ? "1" : "0") + "\r\nsmart_next=" + (smartPending == null ? "" : smartPending.Value ? "1" : "0") + "\r\nsmart_was=" + smartWasMode + "," + smartWasVolume +
                 "\r\ncall_apps=" + string.Join(",", MicUse.CallApps) +
-                "\r\nfingerprint=" + fpL + "," + fpR + "," + fpAt.ToString("yyyyMMddHHmmss") + "," + fpC + "\r\nhandoff_name=" + handoffName + KeysLine() +
+                "\r\nfingerprint=" + fpL + "," + fpR + "," + fpAt.ToString("yyyyMMddHHmmss", System.Globalization.CultureInfo.InvariantCulture) + "," + fpC + "\r\nhandoff_name=" + handoffName + KeysLine() +
                 "\r\ncolour=" + colour + "\r\nform=" + form + "\r\nworn_bit=" + wornBit + "\r\nsmart_case_bit=" + smartCaseBit + "\r\nreport_dir=" + reportDir +
                 "\r\n# colour: red (PRODUCT RED), midnight, starlight, blue, purple, orange, silver, spacegray, skyblue, green, pink. form=overear for headphones" +
                 "\r\n# ignore=Spotify,chrome\r\n");
@@ -996,7 +1001,34 @@ partial class App
         if (fpIrk == null || fpEnc == null || fpIrk.Length != 16 || fpEnc.Length != 16) return "";
         var raw = new byte[32]; Buffer.BlockCopy(fpIrk, 0, raw, 0, 16); Buffer.BlockCopy(fpEnc, 0, raw, 16, 16);
         var prot = System.Security.Cryptography.ProtectedData.Protect(raw, null, System.Security.Cryptography.DataProtectionScope.CurrentUser);
-        return "\r\nkeys=" + Convert.ToBase64String(prot);
+        return "\r\nkeys_for=" + mac + "\r\nkeys=" + Convert.ToBase64String(prot);
+    }
+
+    // Once the AirPods have given us their identity key (over the hand-over service) there's nothing to guess:
+    // the changing address they broadcast can be checked against it. 1 = yours, 0 = someone else's, -1 = no key.
+    // The low half of the address is a hash of the high half under the key (Bluetooth's "ah" function).
+    readonly Dictionary<ulong, int> keyChecked = new Dictionary<ulong, int>(); byte[] keyCheckedWith; bool keyHit;
+    int KeyCheck(ulong addr)
+    {
+        if (fpIrk == null || fpIrk.Length != 16) return -1;
+        if (keyCheckedWith != fpIrk || keyChecked.Count > 2000) { keyChecked.Clear(); keyCheckedWith = fpIrk; }
+        int r; if (keyChecked.TryGetValue(addr, out r)) return r;
+        return keyChecked[addr] = ResolvesTo(fpIrk, addr) ? 1 : 0;
+    }
+    // key as the AirPods send it (least significant byte first)
+    static bool ResolvesTo(byte[] key, ulong addr)
+    {
+        var k = (byte[])key.Clone(); Array.Reverse(k);
+        var b = new byte[16]; b[13] = (byte)(addr >> 40); b[14] = (byte)(addr >> 32); b[15] = (byte)(addr >> 24);
+        using (var aes = System.Security.Cryptography.Aes.Create())
+        {
+            aes.Mode = System.Security.Cryptography.CipherMode.ECB; aes.Padding = System.Security.Cryptography.PaddingMode.None; aes.Key = k;
+            using (var e = aes.CreateEncryptor())
+            {
+                var o = e.TransformFinalBlock(b, 0, 16);
+                return (ulong)(o[13] << 16 | o[14] << 8 | o[15]) == (addr & 0xFFFFFF);
+            }
+        }
     }
 
     bool Conflicts(PodState s, DateTime now)
@@ -1057,8 +1089,18 @@ partial class App
         bool tracked = myAddrs.TryGetValue(s.Addr, out seenAt) && (now - seenAt).TotalMinutes < 20;
         // signal floor, except for buds we're already following (a weak packet from them still counts)
         if (s.Rssi < minRssi && !tracked) return;
-        if (!IsMine(s, now) && !Reanchor(s, now)) return;
-        if (Conflicts(s, now)) return;
+        int id = KeyCheck(s.Addr);
+        if (id == 1 && !keyHit)
+        {
+            keyHit = true;                       // the key works: from now on nothing else is followed
+            Log("recognised your AirPods by their own key");
+            myAddrs.Clear(); own[0] = own[1] = null;
+            if (mine != null && KeyCheck(mine.Addr) != 1) mine = null;
+        }
+        if (id == 0 && keyHit) return;
+        // no key yet, or an old one (the AirPods were reset): battery levels and distance, as before
+        if (id != 1 && !IsMine(s, now) && !Reanchor(s, now)) return;
+        if (id != 1 && Conflicts(s, now)) return;
         Learn(s, now);
         if (teach != null) teach.Add(s);
 
@@ -1239,7 +1281,7 @@ partial class App
         bool call = micSince != null && (now - micSince.Value).TotalSeconds >= 2;
         bool want = hfMode == "on" ||
                     (hfMode == "auto" && ((call && connected) || (hfAutoOn && (now - lastMicCall).TotalSeconds < 30)));
-        if (!hfKnown || hfBusy || want == hfIsOn || (now - hfActionAt).TotalSeconds < 20) return;
+        if (!hfKnown || hfBusy || want == hfIsOn || (now - hfActionAt).TotalSeconds < (hfWorked ? 5 : 20)) return;   // back off only after a switch that failed
         hfBusy = true; hfActionAt = now;
         if (want) hfApp = app;
         Log("hands-free " + (want ? "on (" + (app ?? hfMode) + " using the mic)" : "off (call over)"));
@@ -1258,7 +1300,7 @@ partial class App
             hfIsOn = now2;
             ui.BeginInvoke(new Action(() =>
             {
-                hfBusy = false; hfAutoOn = on && now2 && hfMode == "auto";
+                hfBusy = false; hfWorked = now2 == on; hfAutoOn = on && now2 && hfMode == "auto";
                 Log("hands-free switched via " + how + ": now " + (now2 ? "on" : "off"));
                 if (on && !now2) { eventMsg = "Couldn't switch on the AirPods mic"; eventUntil = DateTime.Now.AddSeconds(5); RenderPopup(); popup.ShowNear(false, 5); }
                 RefreshTray();
