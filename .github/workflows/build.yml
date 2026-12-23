@@ -15,25 +15,49 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
+      - name: Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
       - name: Build
         shell: cmd
         run: build-setup.cmd
       - name: Service self-tests
         shell: cmd
         run: PodPCProxy.exe --selftest
+      - name: App self-tests
+        shell: pwsh
+        run: |
+          $p = Start-Process .\PodPC.exe -ArgumentList '--selftest', "$PWD\selftest.txt" -PassThru -Wait
+          Get-Content selftest.txt
+          exit $p.ExitCode
+      - name: Collect
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory out | Out-Null
+          Copy-Item dist\PodPCSetup.exe, PodPC.exe, PodPCProxy.exe, hfp.exe out
+      - name: Microsoft Defender scan
+        shell: pwsh
+        run: |
+          $mp = "$env:ProgramFiles\Windows Defender\MpCmdRun.exe"
+          & $mp -SignatureUpdate | Select-Object -Last 1
+          $found = 0
+          foreach ($f in Get-ChildItem out) {
+            & $mp -Scan -ScanType 3 -File $f.FullName -DisableRemediation | Select-Object -Last 1
+            if ($LASTEXITCODE -eq 2) { $found++ } elseif ($LASTEXITCODE) { "::warning::Defender couldn't scan $($f.Name) (code $LASTEXITCODE)" }
+          }
+          if ($found) { throw "Defender flagged $found file(s)" }
+          exit 0
       - name: Checksums
         shell: pwsh
+        working-directory: out
         run: |
           Get-FileHash PodPCSetup.exe, PodPC.exe, PodPCProxy.exe -Algorithm SHA256 |
             ForEach-Object { "$($_.Hash.ToLower())  $(Split-Path $_.Path -Leaf)" } | Tee-Object SHA256SUMS.txt
       - uses: actions/upload-artifact@v5
         with:
           name: PodPC
-          path: |
-            PodPCSetup.exe
-            PodPC.exe
-            PodPCProxy.exe
-            SHA256SUMS.txt
+          path: out/
           if-no-files-found: error
   installer-test:
     needs: build

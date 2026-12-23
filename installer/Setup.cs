@@ -1,7 +1,8 @@
 // PodPCSetup.exe: one-click installer and uninstaller for PodPC.
 //
-// Built by build-setup.cmd with the C# compiler that ships with Windows. The app, the proxy service and
-// hfp.exe are embedded as resources, so the setup is a single file.
+// Built by build-setup.cmd with the C# compiler that ships with Windows. It installs the files it finds next to
+// it. The download people get is a standard Inno Setup package (podpc.iss) that unpacks those files to a
+// temporary folder, runs this, and passes its exit code on.
 //
 // What it does, and where:
 //   Always, as you (no admin):
@@ -40,11 +41,12 @@ using Microsoft.Win32;
 [assembly: AssemblyProduct("PodPC")]
 [assembly: AssemblyCompany("jallkay")]
 [assembly: AssemblyDescription("Open source: https://github.com/jallkay/PodPC")]
-[assembly: AssemblyVersion("0.10.0.0")]
+[assembly: AssemblyCopyright("MIT License")]
+[assembly: AssemblyVersion("0.11.0.0")]
 
 static class SetupInfo
 {
-    public const string Version = "0.10.0";
+    public const string Version = "0.11.0";
     public const string Product = "PodPC";
     public const string Publisher = "jallkay";
     public const string Url = "https://github.com/jallkay/PodPC";
@@ -189,16 +191,16 @@ static class Run
         }
     }
 
-    public static void Extract(string resource, string path)
+    // Copies one of the files that came with this setup into place.
+    public static void Extract(string name, string path)
     {
-        using (Stream s = Assembly.GetExecutingAssembly().GetManifestResourceStream(resource))
-        {
-            if (s == null) throw new InvalidOperationException("missing resource " + resource);
-            string tmp = path + ".new";
-            using (var f = File.Create(tmp)) s.CopyTo(f);
-            if (File.Exists(path)) File.Delete(path);
-            File.Move(tmp, path);
-        }
+        string from = Path.Combine(Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location), name);
+        if (!File.Exists(from)) throw new InvalidOperationException(name + " is missing. Please run the downloaded PodPCSetup.exe again.");
+        if (string.Equals(Path.GetFullPath(from), Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase)) return;
+        string tmp = path + ".new";
+        File.Copy(from, tmp, true);
+        if (File.Exists(path)) File.Delete(path);
+        File.Move(tmp, path);
     }
 
     public static void Shortcut(string link, string target, string args, string workDir, string description)
@@ -362,7 +364,7 @@ static class AdminTasks
         Run.Extract("PodPCProxy.exe", fresh);
         string o2;
         int rc = Run.Capture(fresh, "--install-service" + (mac != null ? " --mac " + mac : ""), out o2, 300000);
-        Log("AirPodsHci --install-service -> " + rc + "\r\n" + o2.Trim());
+        Log("PodPCProxy --install-service -> " + rc + "\r\n" + o2.Trim());
         try { File.Delete(fresh); } catch { }
         return rc == 0 ? 0 : 21;
     }
@@ -400,7 +402,7 @@ static class AdminTasks
             if (!File.Exists(hci)) { Log("service installed but " + hci + " is missing"); return 30; }
             string outp;
             int r = Run.Capture(hci, "--uninstall-service", out outp, 300000);
-            Log("AirPodsHci --uninstall-service -> " + r + "\r\n" + outp.Trim());
+            Log("PodPCProxy --uninstall-service -> " + r + "\r\n" + outp.Trim());
             if (r != 0) return 31;   // keep the files: the restore tool is in there
         }
         foreach (string t in new[] { SetupInfo.HfpTaskOn, SetupInfo.HfpTaskOff })
@@ -744,10 +746,14 @@ static class Installer
             try { File.Delete(f); } catch { }
         try { Registry.CurrentUser.DeleteSubKeyTree(SetupInfo.UninstallKey, false); } catch { }
 
-        // This program is running from the folder being removed, so a short-lived cmd deletes it after we exit.
-        string dir = SetupInfo.AppDir;
-        Process.Start(new ProcessStartInfo("cmd.exe", "/c ping -n 3 127.0.0.1 >nul & rmdir /s /q \"" + dir + "\"")
-            { CreateNoWindow = true, UseShellExecute = false, WorkingDirectory = Path.GetTempPath() });
+        // This program is running from the folder being removed. Windows lets a running program be moved but not
+        // deleted, so it moves itself to the temporary folder (which Windows clears out) and removes the rest.
+        Directory.SetCurrentDirectory(Path.GetTempPath());
+        string self = Assembly.GetExecutingAssembly().Location;
+        if (self.StartsWith(SetupInfo.AppDir + "\\", StringComparison.OrdinalIgnoreCase))
+            try { File.Move(self, Path.Combine(Path.GetTempPath(), "PodPC-removed-" + DateTime.Now.ToString("yyyyMMddHHmmss") + ".exe")); } catch { }
+        for (int i = 0; i < 10 && Directory.Exists(SetupInfo.AppDir); i++)
+            try { Directory.Delete(SetupInfo.AppDir, true); } catch { Thread.Sleep(300); }
 
         if (!quiet)
             MessageBox.Show("PodPC has been removed." + (needAdmin ? "\r\n\r\nusbip-win2 was left installed. Remove it from Settings \u203A Apps if nothing else uses it." : ""),

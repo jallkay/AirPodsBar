@@ -1,7 +1,7 @@
 // Diagnostics.cs - over-ear (AirPods Max) handling, "Teach PodPC", connection metrics and the
 // one-click problem report, so a model or PC nobody has tested can be fixed from a single zip file.
 //
-//   Teach PodPC (tray menu): a one-minute guided check. You put the headphones on, take them off and
+//   Teach PodPC (on the card's settings page): a one-minute guided check. You put the headphones on, take them off and
 //   put them in the Smart Case; PodPC records the adverts in each state and works out which bit means
 //   "on your head" and which means "in the Smart Case". The result goes in settings.txt (worn_bit,
 //   smart_case_bit) and is used from then on.
@@ -23,7 +23,12 @@ using System.Windows.Controls;
 using System.Windows.Media;
 using System.Windows.Threading;
 
-[assembly: System.Reflection.AssemblyVersion("0.10.0.0")]
+[assembly: System.Reflection.AssemblyTitle("PodPC")]
+[assembly: System.Reflection.AssemblyProduct("PodPC")]
+[assembly: System.Reflection.AssemblyCompany("jallkay")]
+[assembly: System.Reflection.AssemblyDescription("AirPods switching between iPhone and Windows. Open source: https://github.com/jallkay/PodPC")]
+[assembly: System.Reflection.AssemblyCopyright("MIT License")]
+[assembly: System.Reflection.AssemblyVersion("0.11.0.0")]
 
 partial class App
 {
@@ -96,7 +101,7 @@ partial class App
             OverEar = true;
             if (devName == "AirPods") devName = "AirPods Max";
             Log("model number " + mn + " is over-ear headphones: switching to the AirPods Max card");
-            popup.SetOverEar(true, colour, mn != "A2096" && mn != "A3184");
+            popup.SetOverEar(true, colour); popup.CanTeach = true;
             RenderPopup(); RefreshTray();
         }
     }

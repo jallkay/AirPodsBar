@@ -36,14 +36,15 @@ PodPC fixes that.
 | | Basic (no admin) | With the AAP proxy |
 |---|:---:|:---:|
 | Automatic switching: the PC takes the AirPods when it starts playing and you're wearing them | ✓ | ✓ |
-| Hands them back to the iPhone after silence, and backs off while the iPhone is on a call | ✓ | ✓ |
+| Gives them back to the iPhone, and backs off while the iPhone is on a call | ✓ (after silence) | ✓ (as soon as you play something on the iPhone) |
 | Battery for left, right and case, charging, lid open, in-ear: Apple-style "Liquid Glass" popup | ✓ (10% steps) | ✓ (1% steps) |
 | Popup when you open the case or take a bud out, like an iPhone | ✓ | ✓ |
 | "Use on this PC" button, **Ctrl+Alt+A**, tray menu, command line | ✓ | ✓ |
 | Sound output moves to the AirPods; nothing blasts out of the laptop speakers when they leave | ✓ | ✓ |
 | Pause when you take an AirPod out, resume when you put it back | ✓ | ✓ (instant) |
 | AirPods mic switched on only for calls (Teams, Zoom, Meet, Discord...) | ✓ | ✓ |
-| Noise control: Noise Cancellation, Transparency, Adaptive, Off | | ✓ |
+| Noise control on the card or with **Ctrl+Alt+N**: Noise Cancellation, Transparency, Adaptive, Off | | ✓ |
+| **Smart listening:** adapts to the noise around you, and turns the sound down while you talk | | ✓ |
 | Your iPhone shows **"Moved to Mac"** when the PC takes them | | ✓ |
 | Take the AirPods in a few seconds (usually 2-5 s) without unpairing or opening Settings, and tell the iPhone | | ✓ |
 
@@ -59,10 +60,13 @@ PodPC fixes that.
 
 To remove it: *Settings › Apps › Installed apps › PodPC*.
 
-Windows SmartScreen will probably warn you, because the file isn't signed with a paid certificate. See
-[How do I know the download is safe?](#how-do-i-know-the-download-is-safe) before you choose
+Windows SmartScreen will probably warn you, because the file isn't signed, and some antivirus programs may flag
+it. See [How do I know the download is safe?](#how-do-i-know-the-download-is-safe) before you choose
 *More info › Run anyway*. You can also build it yourself: `build-setup.cmd` uses the C# compiler built into
-Windows, so no SDK is needed.
+Windows, so no SDK is needed. (The single-file download also needs [Inno Setup 6](https://jrsoftware.org/isinfo.php).)
+
+Unattended: `PodPCSetup.exe /VERYSILENT /ARGS="--install --mic --handover"`. Add `--mac` to choose the AirPods, or
+`--no-startup` to skip starting at sign-in.
 
 ### 2. The AAP proxy (optional: noise control, "Moved to Mac", fast switching)
 
@@ -123,15 +127,27 @@ and moves them over and back for you.
 
 ### Why do my AirPods keep connecting to my laptop instead of my iPhone?
 Windows reconnects to paired audio devices whenever it can. PodPC hands the AirPods back to the
-iPhone when the PC has been silent for a while (20 s after an automatic reconnect, 60 s after playback).
+iPhone when the PC has been silent for a while (20 s after an automatic reconnect, 60 s after playback). With the
+proxy they stay linked to both, and go to the iPhone as soon as it plays.
 It never takes them while your iPhone is on a call.
 
 ### How do I see AirPods battery on Windows 11?
 Install PodPC. The popup shows left, right and case battery whenever you open the case, take a bud
-out, or click the tray icon. The tray icon can also show the lowest bud's battery.
+out, or click the tray icon.
 
 ### Can I change AirPods noise cancellation / Transparency mode on Windows?
-Yes, with the AAP proxy installed: tray menu › Noise control, or `PodPC anc|transparency|adaptive|off`.
+Yes, with the AAP proxy installed: use the buttons on the card, press **Ctrl+Alt+N**, or run
+`PodPC anc|transparency|adaptive|off`. Only the modes your AirPods accept are shown. AirPods Pro 2 and Pro 3 have no
+"Off" unless you allow it on the iPhone (Settings › your AirPods › Off Listening Mode).
+
+### What are the settings?
+There are two, behind the gear on the card. PodPC works everything else out for itself.
+- **Switch automatically:** play something on this PC and your AirPods come over.
+- **Smart listening:** turns on Adaptive noise control, Personalized Volume and Conversation Awareness together, so
+  the sound follows the noise around you and drops while you talk. These settings are kept in the AirPods, so your
+  iPhone shows them too, and turning this off puts back what you had. It needs the proxy and AirPods that support it.
+
+<p align="center"><img src="docs/images/popup-settings.png" width="420" alt="PodPC settings: Switch automatically and Smart listening"></p>
 
 ### Will my iPhone say "Moved to" my PC?
 Yes, with the proxy. iOS shows a device type rather than the PC's name, so it reads "Moved to Mac".
@@ -153,6 +169,11 @@ You don't have to take my word for it:
   `gh attestation verify PodPCSetup.exe --repo jallkay/PodPC`. Its SHA-256 is in `SHA256SUMS.txt` too.
 - It has no accounts, ads or telemetry. Problem reports are saved to your Desktop and go nowhere unless you
   send them.
+
+**Why do some virus scanners flag it?** The app is new, unsigned, and does things scanners are wary of: it asks for
+admin, adds a service and changes the Bluetooth driver (the last two only with the proxy). On 23 December 2026, 5 of the 68
+scanners on VirusTotal flagged version 0.10, including Microsoft's. I believe those are false alarms, and 0.11 changes how the
+installer is built to make them less likely. If your scanner blocks it, please [say which one](../../issues).
 
 If you'd rather be careful, install only the basic app first: it runs without admin rights and changes nothing
 in Windows.
@@ -183,8 +204,8 @@ protocol and should work, but are untested; please report your results.
 **AirPods Max and AirPods Max 2** get their own card: one battery, "On head" / "Off head" / "In Smart
 Case", and the headphones drawn in their colour, including the (PRODUCT)RED edition (silver with a red
 Digital Crown and red cushions). Set `colour=` in settings, or pick it in the installer. Nobody has
-published which bits of the AirPods Max broadcast mean "on your head", so PodPC can learn them: tray ›
-**Teach PodPC about these headphones** takes a minute (on, off, into the Smart Case) and saves what it
+published which bits of the AirPods Max broadcast mean "on your head", so PodPC can learn them:
+**Teach PodPC**, on the settings page, takes a minute (on, off, into the Smart Case) and saves what it
 finds. AirPods Max support hasn't been tried on real AirPods Max yet.
 
 <p align="center">
@@ -193,7 +214,7 @@ finds. AirPods Max support hasn't been tried on real AirPods Max yet.
 </p>
 
 ### Something isn't working. How do I report it?
-Tray › **Report a problem**. Say what happened in a sentence, and PodPC saves a zip to your Desktop with
+Settings › **Report a problem**. Say what happened in a sentence, and PodPC saves a zip to your Desktop with
 its logs, settings, connection timings and a short system summary. Bluetooth addresses, your Windows user
 name and the PC name are replaced before anything is written. Attach it to a
 [GitHub issue](../../issues), or send it to whoever set PodPC up for you. Set `report_dir=` to a shared
@@ -206,8 +227,7 @@ PodPC connect | disconnect | toggle | status
 PodPC anc | transparency | adaptive | off
 ```
 
-Settings live in `settings.txt` next to the exe:
-- `auto`: automatic switching on or off.
+The rarely needed ones live in `settings.txt` next to the exe (quit PodPC before you edit it):
 - `release_after`: seconds of silence before handing the AirPods back.
 - `ear_pause` and `ear_pause_mode=one|both`: pausing when a bud comes out.
 - `hands_free=auto|on|off` and `call_apps`: the AirPods mic.
@@ -218,12 +238,14 @@ Settings live in `settings.txt` next to the exe:
 - `worn_bit`, `smart_case_bit`: what Teach PodPC learned (leave empty for the defaults).
 - `report_dir`: a folder that also gets a copy of every problem report.
 
-The log is `podpc.log`, also reachable from tray › Open log.
+The log is `podpc.log`, in the same folder.
 
 ## Known limitations
 
 - Calls are only lightly tested with the proxy installed: a short Zoom call worked, but long calls and
   other call apps haven't been tried.
+- During calls the AirPods sound like a phone call, as they do with Windows itself. Stereo sound while the
+  microphone is on isn't there yet; [WPods](https://github.com/FPNDev/wpods) can do it.
 - The iPhone banner says "Mac" (see the FAQ).
 - One Bluetooth adapter at a time for the proxy, and only a whole USB device, not one function of a
   composite device.

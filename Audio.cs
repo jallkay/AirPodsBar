@@ -104,7 +104,8 @@ static class AudioRouting
                 if (f.vt == 19 /*VT_UI4*/ && (f.p.ToInt64() & 0xFFFFFFFF) == 3) return id;
                 var kn = PKEY_FriendlyName; PROPVARIANT nm; ps.GetValue(ref kn, out nm);
                 string name = nm.vt == 31 ? Marshal.PtrToStringUni(nm.p) : "";
-                if (!name.Contains("Hands-Free") && fallback == null) fallback = id;
+                bool headset = f.vt == 19 && (f.p.ToInt64() & 0xFFFFFFFF) == 5;
+                if (!headset && !name.Contains("Hands-Free") && fallback == null) fallback = id;
             }
             catch { }
         }
@@ -125,7 +126,8 @@ static class AudioRouting
     }
 
     // The AirPods' call endpoints, which only exist while hands-free is on and connected:
-    // render = "Headset (... Hands-Free)", capture = the AirPods microphone.
+    // render = the "Headset" output, capture = the AirPods microphone. Told apart by form factor, because the
+    // name ("... Hands-Free") is translated on some PCs and newer Windows leaves it out.
     public static void FindHandsFree(Guid container, out string render, out string capture)
     {
         render = null; capture = null;
@@ -146,7 +148,9 @@ static class AudioRouting
                     string id; d.GetId(out id);
                     if (flow == 1) { capture = id; continue; }
                     var kn = PKEY_FriendlyName; PROPVARIANT nm; ps.GetValue(ref kn, out nm);
-                    if (nm.vt == 31 && Marshal.PtrToStringUni(nm.p).Contains("Hands-Free")) render = id;
+                    var kf = PKEY_FormFactor; PROPVARIANT f; ps.GetValue(ref kf, out f);
+                    bool headset = f.vt == 19 && (f.p.ToInt64() & 0xFFFFFFFF) == 5;
+                    if (headset || (nm.vt == 31 && Marshal.PtrToStringUni(nm.p).Contains("Hands-Free"))) render = id;
                 }
             }
             catch { }
@@ -187,6 +191,73 @@ static class AudioRouting
     }
     public static bool IsMuted(string id) { try { bool m; Vol(id).GetMute(out m); return m; } catch { return true; } }
     public static void SetMute(string id, bool mute) { try { Vol(id).SetMute(mute, IntPtr.Zero); } catch { } }
+
+    // ---- a silent stream to one output. It keeps that link awake without making a sound:
+    //   * calls: the AirPods hang up the call link after ~3 s if the PC sends them nothing, which is what
+    //     happens when an app only records;
+    //   * full-screen games: the first moment of a sound isn't lost while the link wakes up.
+    [ComImport, Guid("1CB9AD4C-DBFA-4C32-B178-C2F568A703B2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioClient
+    {
+        [PreserveSig] int Initialize(int mode, int flags, long bufferDuration, long period, IntPtr format, IntPtr session);
+        [PreserveSig] int GetBufferSize(out uint frames);
+        [PreserveSig] int GetStreamLatency(out long l);
+        [PreserveSig] int GetCurrentPadding(out uint frames);
+        [PreserveSig] int IsFormatSupported(int mode, IntPtr f, out IntPtr closest);
+        [PreserveSig] int GetMixFormat(out IntPtr f);
+        [PreserveSig] int GetDevicePeriod(out long d, out long m);
+        [PreserveSig] int Start();
+        [PreserveSig] int Stop();
+        [PreserveSig] int Reset();
+        [PreserveSig] int SetEventHandle(IntPtr h);
+        [PreserveSig] int GetService(ref Guid iid, [MarshalAs(UnmanagedType.IUnknown)] out object o);
+    }
+    [ComImport, Guid("F294ACFC-3146-4483-A7BF-ADDCA7C260E2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IAudioRenderClient { [PreserveSig] int GetBuffer(uint frames, out IntPtr data); [PreserveSig] int ReleaseBuffer(uint frames, int flags); }
+
+    public sealed class Silence
+    {
+        public readonly string Id; volatile bool stop; volatile bool ended;
+        public bool Ended { get { return ended; } }
+        public long Frames;                       // how much has been handed to Windows so far
+        public Silence(string id)
+        {
+            Id = id;
+            var t = new Thread(Run) { IsBackground = true, Name = "silence" };
+            t.SetApartmentState(ApartmentState.MTA); t.Start();
+        }
+        public void Stop() { stop = true; }
+        void Run()
+        {
+            IntPtr fmt = IntPtr.Zero; IAudioClient c = null;
+            try
+            {
+                IMMDevice d; En().GetDevice(Id, out d);
+                object o; var iid = typeof(IAudioClient).GUID; d.Activate(ref iid, 23, IntPtr.Zero, out o);
+                c = (IAudioClient)o;
+                if (c.GetMixFormat(out fmt) != 0 || c.Initialize(0, 0, 10000000, 0, fmt, IntPtr.Zero) != 0) return;
+                uint size; if (c.GetBufferSize(out size) != 0) return;
+                var rid = typeof(IAudioRenderClient).GUID; object ro; if (c.GetService(ref rid, out ro) != 0) return;
+                var r = (IAudioRenderClient)ro; bool started = false;
+                while (!stop)
+                {
+                    uint pad; if (c.GetCurrentPadding(out pad) != 0) break;      // the output went away
+                    uint free = size - pad; IntPtr p;
+                    if (free > 0) { if (r.GetBuffer(free, out p) != 0 || r.ReleaseBuffer(free, 2 /*SILENT*/) != 0) break; Frames += free; }
+                    if (!started) { if (c.Start() != 0) break; started = true; }
+                    Thread.Sleep(250);
+                }
+                c.Stop();
+            }
+            catch { }
+            finally
+            {
+                if (fmt != IntPtr.Zero) Marshal.FreeCoTaskMem(fmt);
+                if (c != null) try { Marshal.ReleaseComObject(c); } catch { }
+                ended = true;
+            }
+        }
+    }
 
     // ---- notifications (arrive on a Windows audio thread)
     public static event Action<string, int> StateChanged;

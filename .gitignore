@@ -1,10 +1,13 @@
 # build output
 *.exe
+dist/
+previews/
 *.pdb
 # local state: logs, settings (contain your AirPods' Bluetooth address), test output
 *.log
 settings.txt
 muted.txt
+ducked.txt
 audiotest.txt
 bench.txt
 hfp-result.txt

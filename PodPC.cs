@@ -280,6 +280,90 @@ static class AudioActivity
     }
     [ComImport, Guid("C02216F6-8C67-4B5B-9D00-D008E73E0064"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     interface IAudioMeterInformation { int GetPeakValue(out float p); }
+    [ComImport, Guid("87CE5498-68D6-44E5-9215-6DA47EF883D8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface ISimpleAudioVolume { int SetMasterVolume(float v, IntPtr ctx); int GetMasterVolume(out float v); }
+
+    // ---- turn everything down while you're talking, then back (Conversation Awareness). Works on each app's own
+    // volume, like the mixer, so the volume you set stays where it is. An app whose volume you change meanwhile
+    // is left alone. The old levels are on disk while it lasts, in case PodPC is closed half-way.
+    class Ducked { public ISimpleAudioVolume V; public string Id; public float From, To; }
+    static List<Ducked> ducked; static readonly object duckLock = new object();
+    public static bool IsDucked { get { return ducked != null; } }
+
+    static string TakeString(IntPtr p) { if (p == IntPtr.Zero) return ""; string s = Marshal.PtrToStringUni(p); Marshal.FreeCoTaskMem(p); return s; }
+
+    static IEnumerable<IAudioSessionControl2> Sessions()
+    {
+        RefreshManagers();
+        foreach (var m in managers)
+        {
+            IAudioSessionEnumerator se; int sc;
+            try { m.GetSessionEnumerator(out se); se.GetCount(out sc); } catch { continue; }
+            for (int j = 0; j < sc; j++) { IAudioSessionControl2 s = null; try { se.GetSession(j, out s); } catch { } if (s != null) yield return s; }
+        }
+    }
+
+    static void Fade(List<Ducked> list, bool down)
+    {
+        for (int step = 1; step <= 8; step++)
+        {
+            foreach (var d in list)
+                try { float a = down ? d.From : d.To, b = down ? d.To : d.From; d.V.SetMasterVolume(a + (b - a) * step / 8f, IntPtr.Zero); } catch { }
+            System.Threading.Thread.Sleep(down ? 25 : 60);
+        }
+    }
+
+    public static int Duck(float factor, string file)
+    {
+        lock (duckLock)
+        {
+            if (ducked != null) return 0;
+            var list = new List<Ducked>(); int self = System.Diagnostics.Process.GetCurrentProcess().Id;
+            foreach (var s in Sessions())
+                try
+                {
+                    int st, pid; s.GetState(out st); s.GetProcessId(out pid);
+                    if (st != 1 || pid == self) continue;
+                    IntPtr ip; s.GetSessionIdentifier(out ip);
+                    var v = (ISimpleAudioVolume)s; float now; v.GetMasterVolume(out now);
+                    if (now > 0.01f) list.Add(new Ducked { V = v, Id = TakeString(ip), From = now, To = now * factor });
+                }
+                catch { }
+            ducked = list;
+            try { System.IO.File.WriteAllLines(file, list.ConvertAll(d => d.From.ToString("0.000", System.Globalization.CultureInfo.InvariantCulture) + "|" + d.Id).ToArray()); } catch { }
+            Fade(list, true);
+            return list.Count;
+        }
+    }
+
+    public static void Unduck(string file)
+    {
+        lock (duckLock)
+        {
+            if (ducked == null) return;
+            var back = new List<Ducked>();
+            foreach (var d in ducked) try { float now; d.V.GetMasterVolume(out now); if (Math.Abs(now - d.To) < 0.02f) back.Add(d); } catch { }
+            Fade(back, false);
+            ducked = null;
+            try { System.IO.File.Delete(file); } catch { }
+        }
+    }
+
+    // PodPC was closed while things were turned down: put the levels back.
+    public static void RestoreDucked(string file)
+    {
+        try
+        {
+            if (!System.IO.File.Exists(file)) return;
+            var was = new Dictionary<string, float>();
+            foreach (var l in System.IO.File.ReadAllLines(file))
+            { int i = l.IndexOf('|'); if (i > 0) was[l.Substring(i + 1)] = float.Parse(l.Substring(0, i), System.Globalization.CultureInfo.InvariantCulture); }
+            foreach (var s in Sessions())
+                try { IntPtr ip; s.GetSessionIdentifier(out ip); float v; if (was.TryGetValue(TakeString(ip), out v)) ((ISimpleAudioVolume)s).SetMasterVolume(v, IntPtr.Zero); } catch { }
+            System.IO.File.Delete(file);
+        }
+        catch { }
+    }
 
     static IMMDeviceEnumerator en;
     static readonly Dictionary<int, string> names = new Dictionary<int, string>();
@@ -515,6 +599,8 @@ partial class App
         }
         int pv = Array.IndexOf(args, "--preview-popup");   // debug: render the popup in sample states to PNGs
         if (pv >= 0) { Popup.Previews(args[pv + 1]); return; }
+        int se = Array.IndexOf(args, "--selftest");
+        if (se >= 0) { Environment.ExitCode = RunSelfTest(args[se + 1]); return; }
         if (Array.IndexOf(args, "--teach-test") >= 0)   // debug: Teach PodPC's analysis on made-up adverts
         {
             var t = new TeachSession(); var rnd = new Random(1);
@@ -602,6 +688,7 @@ partial class App
     static readonly object logLock = new object();
     void Log(string m)
     {
+        if (testing) return;
         lock (logLock) try
         {
             string p = System.IO.Path.Combine(dir, "podpc.log");
@@ -628,6 +715,9 @@ partial class App
                 else if (k == "ear_pause") earPause = v == "1";
                 else if (k == "ear_pause_mode" && (v == "one" || v == "both")) earPauseMode = v;
                 else if (k == "tray_battery") trayBattery = v == "1";
+                else if (k == "smart") smartSaved = v == "1";
+                else if (k == "smart_next" && v != "") smartPending = v == "1";
+                else if (k == "smart_was") { var sw = v.Split(','); smartWasMode = int.Parse(sw[0]); smartWasVolume = int.Parse(sw[1]); }
                 else if (k == "handoff_name" && v.Length > 0) handoffName = v;
                 else if (k == "colour" || k == "color") colour = v;
                 else if (k == "form") form = v.ToLowerInvariant();
@@ -658,11 +748,13 @@ partial class App
     }
     void SaveSettings()
     {
+        if (testing) return;
         try
         {
             System.IO.File.WriteAllText(System.IO.Path.Combine(dir, "settings.txt"),
                 "mac=" + mac + "\r\nmodel=" + model.ToString("X4") + "\r\nauto=" + (auto ? "1" : "0") + "\r\nrelease_after=" + releaseAfter.ToString(System.Globalization.CultureInfo.InvariantCulture) +
                 "\r\nmin_rssi=" + minRssi + "\r\near_pause=" + (earPause ? "1" : "0") + "\r\near_pause_mode=" + earPauseMode + "\r\ntray_battery=" + (trayBattery ? "1" : "0") + "\r\nhands_free=" + hfMode +
+                "\r\nsmart=" + (smartSaved ? "1" : "0") + "\r\nsmart_next=" + (smartPending == null ? "" : smartPending.Value ? "1" : "0") + "\r\nsmart_was=" + smartWasMode + "," + smartWasVolume +
                 "\r\ncall_apps=" + string.Join(",", MicUse.CallApps) +
                 "\r\nfingerprint=" + fpL + "," + fpR + "," + fpAt.ToString("yyyyMMddHHmmss") + "," + fpC + "\r\nhandoff_name=" + handoffName + KeysLine() +
                 "\r\ncolour=" + colour + "\r\nform=" + form + "\r\nworn_bit=" + wornBit + "\r\nsmart_case_bit=" + smartCaseBit + "\r\nreport_dir=" + reportDir +
@@ -695,16 +787,20 @@ partial class App
         Log("start " + devName + " " + mac + " devnode=" + devNode + " connected=" + wasConnected);
         container = devNode != 0 ? Native.ContainerId(devNode) : Guid.Empty;
         Task.Run(() => { var f = Native.FindBtFilters(mac, container); Log("audio filters: " + (f.Count == 0 ? "NOT FOUND" : string.Join(" | ", f))); });
-        RestoreMutes();
+        RestoreMutes(); Task.Run(() => AudioActivity.RestoreDucked(DuckPath));
         AudioRouting.StateChanged += (id, st) => System.Threading.ThreadPool.QueueUserWorkItem(_ => OnEndpoint(id, st));
         try { AudioRouting.Listen(); } catch (Exception ex) { Log("audio notifications: " + ex.Message); }
         System.Threading.ThreadPool.QueueUserWorkItem(_ => { MediaCtl.AnythingPlaying(); OnEndpoint(null, 1); });
 
         popup = new Popup();
-        if (OverEar) popup.SetOverEar(true, colour, model != 0x200A && model != 0x201F);   // the first AirPods Max have no Adaptive mode
+        if (OverEar) popup.SetOverEar(true, colour);
         popup.ModeClicked += md => SetListeningMode(md);
         popup.PrimaryClicked += () => Toggle(true);
-        popup.AutoClicked += () => { auto = !auto; SaveSettings(); Log("auto-switch " + (auto ? "on" : "off")); RenderPopup(); RefreshTray(); };
+        popup.AutoSwitched += on => { auto = on; SaveSettings(); Log("auto-switch " + (auto ? "on" : "off")); RenderPopup(); RefreshTray(); };
+        popup.SmartSwitched += on => SetSmart(on);
+        popup.ReportClicked += () => { popup.FadeOut(); ShowReport(); };
+        popup.TeachClicked += () => { popup.FadeOut(); ShowTeach(); };
+        popup.CanTeach = OverEar || !Models.ContainsKey(model);
         var h = new WindowInteropHelper(popup).EnsureHandle();
         try { StartAap(); } catch (Exception ex) { Log("AAP start: " + ex.Message); }
         try { InitDiagnostics(); } catch (Exception ex) { Log("diagnostics start: " + ex.Message); }
@@ -713,6 +809,11 @@ partial class App
             HwndSource.FromHwnd(h).AddHook((IntPtr hw, int msg, IntPtr wp, IntPtr lp, ref bool handled) =>
             { if (msg == 0x0312 && wp.ToInt32() == 1) { Toggle(true); handled = true; } return IntPtr.Zero; });
         else Log("hotkey Ctrl+Alt+A unavailable");
+        // Ctrl+Alt+N : next noise control mode
+        if (Native.RegisterHotKey(h, 2, 0x0002 | 0x0001 | 0x4000, 0x4E))
+            HwndSource.FromHwnd(h).AddHook((IntPtr hw, int msg, IntPtr wp, IntPtr lp, ref bool handled) =>
+            { if (msg == 0x0312 && wp.ToInt32() == 2) { NextMode(); handled = true; } return IntPtr.Zero; });
+        else Log("hotkey Ctrl+Alt+N unavailable");
 
         BuildTray();
 
@@ -750,7 +851,8 @@ partial class App
                 bool c = false; string p = null;
                 try { c = devNode != 0 && Native.IsConnected(devNode); p = AudioActivity.Playing(threshold); pcAudible = p != null; }
                 catch (Exception ex) { Log("sense: " + ex.Message); }
-                try { string any; micCallApp = MicUse.CallAppInUse(out any); } catch { }
+                try { string any; micCallApp = MicUse.CallAppInUse(out any); micAnyApp = any; } catch { }
+                try { KeepAwake(); } catch (Exception ex) { Log("keep awake: " + ex.Message); }
                 try { var ep0 = earPaused; if (ep0 != null) MediaCtl.DropUserChanged(ep0); var hp0 = handoffPaused; if (hp0 != null) MediaCtl.DropUserChanged(hp0); } catch { }
                 if ((DateTime.Now - rebindChecked).TotalSeconds > 4)
                 {
@@ -1281,6 +1383,7 @@ partial class App
         linkedHere = connected;
         if (TwoHost) connected = connected && aap.OwnsConnection == 1;
         HandsFreeTick(now, connected);
+        if (AudioActivity.IsDucked && duckUntil != DateTime.MinValue && (!connected || now > duckUntil)) StopDucking();
         if (lidHold && mine != null && (now - mine.At).TotalSeconds > 3) { lidHold = false; popup.HideIn(1.2); }
         // Switching never got as far as connecting (the iPhone is holding on to them, or they're out of range)
         if (popup.Phase == 1 && !connected && (now - phaseSince).TotalSeconds > 15)
@@ -1562,57 +1665,18 @@ partial class App
         bool fresh = mine != null && (DateTime.Now - mine.At).TotalSeconds < 120;
         var shown = WithAapBattery(fresh ? mine : null);
         popup.Render(devName, text, dot, shown, shown != null && shown.Case >= 0 ? shown.Case : lastCase, wasConnected, auto, "Ctrl + Alt + A to switch");
-        popup.SetModes(AapFresh, aap.ListeningMode);
+        popup.SetModes(ModesShown, aap.ListeningMode, OffOk, AdaptiveOk);
+        popup.SetSettings(auto, SmartOn, SmartState);
     }
 
     void BuildTray()
     {
         tray = new WF.NotifyIcon { Visible = true };
         var menu = new WF.ContextMenuStrip();
-        menu.Items.Add("Show", null, (s, e) => { RenderPopup(); popup.ShowNear(true); });
-        menu.Items.Add("Use on this PC", null, (s, e) => { if (!Connected) Toggle(true); });
-        menu.Items.Add("Send back to iPhone", null, (s, e) => { if (Connected) Toggle(true); });
-        menu.Items.Add(new WF.ToolStripSeparator());
-        var autoItem = new WF.ToolStripMenuItem("Auto-switch") { CheckOnClick = false };
-        autoItem.Click += (s, e) => { auto = !auto; SaveSettings(); RefreshTray(); };
-        menu.Items.Add(autoItem);
-        var rel = new WF.ToolStripMenuItem("Hand back after silence");
-        foreach (var v in new[] { 30, 60, 120, 300, 0 })
-        {
-            int val = v;
-            var it = new WF.ToolStripMenuItem(val == 0 ? "Never" : val < 120 ? val + " seconds" : (val / 60) + " minutes");
-            it.Click += (s, e) => { releaseAfter = val; SaveSettings(); };
-            rel.DropDownItems.Add(it);
-        }
-        rel.DropDownOpening += (s, e) => { foreach (WF.ToolStripMenuItem it in rel.DropDownItems) it.Checked = false; int idx = Array.IndexOf(new[] { 30, 60, 120, 300, 0 }, (int)releaseAfter); if (idx >= 0) ((WF.ToolStripMenuItem)rel.DropDownItems[idx]).Checked = true; };
-        menu.Items.Add(rel);
-        var mic = new WF.ToolStripMenuItem("AirPods mic on this PC");
-        var micModes = new[] { "auto", "on", "off" };
-        foreach (var lbl in new[] { "Automatic for calls", "Always (slower to connect)", "Never (fastest, best sound)" })
-        {
-            int idx = mic.DropDownItems.Count;
-            var it = new WF.ToolStripMenuItem(lbl);
-            it.Click += (s, e) => { hfMode = micModes[idx]; hfAutoOn = false; hfActionAt = DateTime.MinValue; SaveSettings(); Log("hands-free mode " + hfMode); };
-            mic.DropDownItems.Add(it);
-        }
-        mic.DropDownOpening += (s, e) => { for (int i = 0; i < 3; i++) ((WF.ToolStripMenuItem)mic.DropDownItems[i]).Checked = micModes[i] == hfMode; };
-        menu.Items.Add(mic);
-        var earItem = new WF.ToolStripMenuItem("Pause when you take AirPods out");
-        string[] earModes = { "one", "both", "off" };
-        string[] earLabels = { "When either one comes out", "Only when both come out", "Never" };
-        for (int i = 0; i < 3; i++)
-        {
-            int idx = i;
-            var it = new WF.ToolStripMenuItem(earLabels[i]);
-            it.Click += (s, e) => { earPause = idx < 2; if (idx < 2) earPauseMode = earModes[idx]; SaveSettings(); };
-            earItem.DropDownItems.Add(it);
-        }
-        earItem.DropDownOpening += (s, e) =>
-        {
-            for (int i = 0; i < 3; i++)
-                ((WF.ToolStripMenuItem)earItem.DropDownItems[i]).Checked = i == 2 ? !earPause : earPause && earModes[i] == earPauseMode;
-        };
-        menu.Items.Add(earItem);
+        // Kept short on purpose: the two settings are on the card, and the rarely needed ones in settings.txt.
+        var move = new WF.ToolStripMenuItem("Use on this PC");
+        move.Click += (s, e) => Toggle(true);
+        menu.Items.Add(move);
         var nc = new WF.ToolStripMenuItem("Noise control");
         string[] ncLabels = { "Off", "Noise Cancellation", "Transparency", "Adaptive" };
         for (int i = 0; i < 4; i++)
@@ -1622,20 +1686,23 @@ partial class App
             it.Click += (s, e) => SetListeningMode(mode);
             nc.DropDownItems.Add(it);
         }
-        nc.DropDownOpening += (s, e) => { for (int i = 0; i < 4; i++) ((WF.ToolStripMenuItem)nc.DropDownItems[i]).Checked = aap.ListeningMode == i + 1; };
-        menu.Opening += (s, e) => nc.Visible = AapFresh;
         menu.Items.Add(nc);
-        var trayItem = new WF.ToolStripMenuItem("Show battery in the tray icon");
-        trayItem.Click += (s, e) => { trayBattery = !trayBattery; SaveSettings(); traySig = null; RefreshTray(); };
-        menu.Opening += (s, e) => trayItem.Checked = trayBattery;
-        menu.Items.Add(trayItem);
-        if (OverEar || !Models.ContainsKey(model))
-            menu.Items.Add("Teach PodPC about these " + (OverEar ? "headphones" : "AirPods") + "\u2026", null, (s, e) => ShowTeach());
-        menu.Items.Add("Report a problem\u2026", null, (s, e) => ShowReport());
-        menu.Items.Add("Open log", null, (s, e) => System.Diagnostics.Process.Start(System.IO.Path.Combine(dir, "podpc.log")));
         menu.Items.Add(new WF.ToolStripSeparator());
-        menu.Items.Add("Quit", null, (s, e) => { quitting = true; tray.Visible = false; try { watcher.Stop(); } catch { } Application.Current.Shutdown(); });
-        menu.Opening += (s, e) => { autoItem.Checked = auto; earItem.Checked = earPause; };
+        menu.Items.Add("Settings\u2026", null, (s, e) => { RenderPopup(); popup.ShowSettings(); });
+        menu.Items.Add("Report a problem\u2026", null, (s, e) => ShowReport());
+        menu.Items.Add(new WF.ToolStripSeparator());
+        menu.Items.Add("Quit", null, (s, e) => { quitting = true; tray.Visible = false; if (AudioActivity.IsDucked) AudioActivity.Unduck(DuckPath); try { watcher.Stop(); } catch { } Application.Current.Shutdown(); });
+        menu.Opening += (s, e) =>
+        {
+            move.Text = Connected ? "Send back to iPhone" : "Use on this PC";
+            nc.Visible = ModesShown;
+            for (int i = 0; i < 4; i++)
+            {
+                var it = (WF.ToolStripMenuItem)nc.DropDownItems[i];
+                it.Checked = aap.ListeningMode == i + 1;
+                it.Visible = i == 0 ? OffOk : i == 3 ? AdaptiveOk : true;
+            }
+        };
         tray.ContextMenuStrip = menu;
         tray.MouseClick += (s, e) =>
         {

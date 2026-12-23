@@ -107,7 +107,8 @@ sealed class AapLink
 
     void Fire(Action<bool> a, bool v) { if (a != null) try { a(v); } catch { } }
 
-    public bool Send(byte[] aap) { return SendLine("send " + Hex(aap)); }
+    public Action<byte[]> Tap;                         // self-test: sees what would be sent
+    public bool Send(byte[] aap) { if (Tap != null) { Tap(aap); return true; } return SendLine("send " + Hex(aap)); }
     public bool SendLine(string s)
     {
         lock (wlock)
@@ -148,6 +149,8 @@ sealed class AapState
     public string AudioSourceMac; public int AudioSourceType = -1;   // 0 none, 1 call, 2 media
     public List<string> Connected = new List<string>();              // other hosts connected to the AirPods
     public Dictionary<string, string> HostKind = new Dictionary<string, string>();   // mac -> iPhone/iPad/Mac (from relayed messages)
+    public readonly Dictionary<int, int> Settings = new Dictionary<int, int>();      // control id -> value, as the AirPods last reported it
+    public int Setting(int id) { int v; return Settings.TryGetValue(id, out v) ? v : -1; }
     public int Conversation = -1;                      // 1/2 you're speaking, 3 stopped, 8/9 normal
     public string Name, Model, Firmware;
     public byte[] Irk, EncKey;                         // proximity keys (identity + encrypted BLE battery)
@@ -185,8 +188,10 @@ sealed class AapState
                 Primary = p[6]; Secondary = p[7]; EarAt = DateTime.Now; Fire("ear"); break;
             case 0x09:      // control command: [6] id, [7..10] value
                 if (p.Length < 8) return;
+                Settings[p[6]] = p[7];
                 if (p[6] == 0x0D) { ListeningMode = p[7]; Fire("mode"); }
                 else if (p[6] == 0x06) { OwnsConnection = p[7] == 1 ? 1 : 0; Fire("owns"); }
+                else Fire("setting");
                 break;
             case 0x0E:      // audio source: [6..11] mac (reversed), [12] type
                 if (p.Length < 13) return;
@@ -275,7 +280,9 @@ static class AapPackets
     // 1 off, 2 noise cancellation, 3 transparency, 4 adaptive
     public static byte[] ListeningMode(int mode) { return Control(0x0D, (byte)mode); }
     public static byte[] OwnsConnection(bool own) { return Control(0x06, (byte)(own ? 1 : 0)); }
-    public static byte[] ConversationAwareness(bool on) { return Control(0x28, (byte)(on ? 1 : 2)); }
+    // Settings kept in the AirPods themselves, so the iPhone shows the same value: 1 on, 2 off.
+    public const int OneBudNoiseControl = 0x1B, PersonalizedVolume = 0x26, Conversation = 0x28, AllowOff = 0x34;
+    public static byte[] Switch(int id, bool on) { return Control((byte)id, (byte)(on ? 1 : 2)); }
     public static byte[] RequestProximityKeys() { return Cat(H, Op(0x30), new byte[] { 0x05, 0x00 }); }   // IRK | encryption key
     public static byte[] RequestConnectedDevices() { return Cat(H, Op(0x2D), new byte[] { 0x00, 0x00 }); }
 

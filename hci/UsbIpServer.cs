@@ -1533,13 +1533,9 @@ public static class UsbIpServer
 
         public void NoteOutSubmit() { Interlocked.Exchange(ref lastOutSubmitMs, NowMs); }
 
-        // TODO(AirPods SCO quirk): while a SCO link is up and Windows sends nothing on the isoch
-        // OUT pipe (only recording), the AirPods drop the call audio. Hook point: when IN URBs keep
-        // completing on an interface whose current alt has bandwidth and no OUT URB was submitted
-        // for ~20 ms, inject silent SCO packets OUT on the OUT pipe (HCI SCO header for the active
-        // SCO handle + CVSD/mSBC silence payload). Needs the SCO handle and air codec from the HCI
-        // event stream (Synchronous_Connection_Complete 0x2C), so it is deliberately not
-        // implemented here; idleOutMs below is the measurement it would use.
+        // While a SCO link is up and Windows sends nothing on the isoch OUT pipe (an app that only
+        // records), the AirPods end the call link after ~3 s. The app prevents that by playing silence
+        // to the hands-free output (AudioRouting.Silence), so nothing has to be injected here.
         public void OnInCompleted(byte iface)
         {
             long idleOutMs = NowMs - Interlocked.Read(ref lastOutSubmitMs);

@@ -39,7 +39,7 @@
     { "@type": "Question", "name": "How do I see AirPods battery on Windows 11?",
       "acceptedAnswer": { "@type": "Answer", "text": "PodPC shows left, right and case battery in a popup when you open the case, take a bud out or click its tray icon." } },
     { "@type": "Question", "name": "Can I change AirPods noise cancellation or Transparency mode on Windows?",
-      "acceptedAnswer": { "@type": "Answer", "text": "Yes, with PodPC's optional AAP proxy: Noise Cancellation, Transparency, Adaptive and Off from the tray menu or command line." } },
+      "acceptedAnswer": { "@type": "Answer", "text": "Yes, with PodPC's optional AAP proxy: Noise Cancellation, Transparency, Adaptive and Off from the popup, a keyboard shortcut or the command line." } },
     { "@type": "Question", "name": "Does it need a driver, Test Mode or Secure Boot changes?",
       "acceptedAnswer": { "@type": "Answer", "text": "The basic app installs no drivers. The optional proxy uses WinUSB, which is built into Windows, and usbip-win2, whose drivers are signed by Microsoft, so Test Mode is never needed and Secure Boot stays on. Every change is reversible." } }
   ]
@@ -85,10 +85,11 @@
 
   <h2>What it does</h2>
   <ul>
-    <li><b>Automatic iPhone ⇄ PC switching:</b> the PC takes the AirPods when it starts playing and you're wearing them. It hands them back after silence and never interrupts a call on your iPhone.</li>
+    <li><b>Automatic iPhone ⇄ PC switching:</b> the PC takes the AirPods when it starts playing and you're wearing them. They go back when you use your iPhone or the PC goes quiet, and it never interrupts a call on your iPhone.</li>
     <li><b>AirPods battery on Windows:</b> left, right and case, charging, and lid, in an Apple-style “Liquid Glass” popup. It appears when you open the case or take a bud out.</li>
     <li><b>Ear detection:</b> pauses when you take an AirPod out and resumes when you put it back.</li>
-    <li><b>Noise control:</b> Noise Cancellation, Transparency, Adaptive or Off, from the tray.</li>
+    <li><b>Noise control:</b> Noise Cancellation, Transparency, Adaptive or Off, on the card or with Ctrl+Alt+N.</li>
+    <li><b>Smart listening:</b> adapts to the noise around you, and turns the sound down while you talk.</li>
     <li><b>“Moved to Mac” on your iPhone</b> when the PC takes the AirPods, with switching in a few seconds.</li>
     <li><b>No surprises:</b> sound moves to the AirPods, nothing blasts out of the laptop speakers, and the mic only switches on for calls.</li>
   </ul>
@@ -98,7 +99,7 @@
     <tr><th></th><th class="c">Basic app</th><th class="c">With the AAP proxy</th></tr>
     <tr><td>Automatic switching, battery popup, ear pause</td><td class="c">✓</td><td class="c">✓</td></tr>
     <tr><td>1% battery, instant ear detection</td><td class="c"></td><td class="c">✓</td></tr>
-    <tr><td>Noise control</td><td class="c"></td><td class="c">✓</td></tr>
+    <tr><td>Noise control and Smart listening</td><td class="c"></td><td class="c">✓</td></tr>
     <tr><td>“Moved to Mac” banner, switching in 2–5 s</td><td class="c"></td><td class="c">✓</td></tr>
     <tr><td>Admin rights</td><td class="c">no</td><td class="c">once, to install</td></tr>
   </table>

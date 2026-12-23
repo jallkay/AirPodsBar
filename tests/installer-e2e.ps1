@@ -9,7 +9,8 @@ $startup = [Environment]::GetFolderPath('Startup'); $programs = [Environment]::G
 $arp = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\PodPC'
 $script:bad = 0
 function Check($what, $ok) { if ($ok) { "  ok    $what" } else { "  FAIL  $what"; $script:bad++ } }
-function Invoke-Setup($a) { $p = Start-Process $Setup -ArgumentList $a -PassThru; if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "setup hung: $a" }; $p.ExitCode }
+# the real download, unattended; its exit code is the setup program's own
+function Invoke-Setup($a) { $p = Start-Process $Setup -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /ARGS=`"$a`"" -PassThru; if (-not $p.WaitForExit(120000)) { $p.Kill(); throw "setup hung: $a" }; $p.ExitCode }
 function Test-Task($t) { $ErrorActionPreference = 'Continue'; schtasks.exe /query /tn $t 2>$null | Out-Null; $LASTEXITCODE -eq 0 }
 
 '== lay down the old AirPodsBar'
@@ -32,6 +33,7 @@ sc.exe delete AirPodsBarHci | Out-Null; Start-Sleep 2
 $rc = Invoke-Setup '--install --mac 001122334455 --model 202D --colour red --mic'
 Check "setup exit code 0 (got $rc)" ($rc -eq 0)
 Check 'PodPC.exe installed' (Test-Path "$app\PodPC.exe")
+Check 'the app says what it is' ((Get-Item "$app\PodPC.exe").VersionInfo.CompanyName -eq 'jallkay' -and (Get-Item "$app\PodPC.exe").VersionInfo.FileVersion -eq (Get-ItemProperty $arp).DisplayVersion + '.0')
 Check 'old AirPodsBar.exe removed' (-not (Test-Path "$app\AirPodsBar.exe"))
 Check 'old startup entry replaced' ((Test-Path "$startup\PodPC.lnk") -and -not (Test-Path "$startup\AirPods.lnk"))
 Check 'start menu entry' (Test-Path "$programs\PodPC.lnk")

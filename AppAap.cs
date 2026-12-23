@@ -18,7 +18,7 @@ partial class App
     static readonly Dictionary<string, int> ModeVerbs = new Dictionary<string, int> { { "off", 1 }, { "anc", 2 }, { "transparency", 3 }, { "adaptive", 4 } };
     // The iPhone's "Moved to ..." does not print this name: it maps it to an Apple device type ("Mac", "iPad";
     // anything it doesn't recognise reads "iPhone"). Can be changed with handoff_name= in settings.txt.
-    string selfMac, selfName = "Mac", handoffName = "Mac";
+    string selfMac, handoffName = "Mac";
 
     // This PC's maker and model ("Razer Blade 14"), as Windows reads it from the firmware.
     static string DefaultHandoffName()
@@ -59,6 +59,7 @@ partial class App
         link.Log += s => Log(s);
         link.ServiceUp += up => ui.BeginInvoke(new Action(() =>
         {
+            serviceUp = up;
             Log(up ? "PodPCProxy service connected" : "PodPCProxy service gone (BLE-only mode)");
             if (!up) { aap.OwnsConnection = -1; keysRequested = false; }
             RefreshTray(); if (popup.IsVisible) RenderPopup();
@@ -152,12 +153,15 @@ partial class App
                 RefreshTray(); if (popup.IsVisible) RenderPopup();
                 break;
             case "mode":
+            case "setting":
+                OnAapSetting();
                 if (popup.IsVisible) RenderPopup();
                 break;
             case "keys":
                 if (aap.Irk != null && aap.EncKey != null) { fpIrk = aap.Irk; fpEnc = aap.EncKey; SaveSettings(); Log("proximity keys saved (exact identity + 1% battery from BLE)"); }
                 break;
             case "conversation":
+                OnTalking(now);
                 break;
         }
     }
@@ -339,10 +343,130 @@ partial class App
     public void SetListeningMode(int mode)
     {
         if (!AapFresh) return;
+        // The AirPods quietly ignore these two unless a setting allows them, so asking for the mode allows it.
+        if (mode == 1 && aap.Setting(AapPackets.AllowOff) == 2) SendSwitch(AapPackets.AllowOff, true);
+        if ((mode == 2 || mode == 4) && !OverEar && aap.InEarCount == 1 && aap.Setting(AapPackets.OneBudNoiseControl) == 2)
+        { SendSwitch(AapPackets.OneBudNoiseControl, true); Log("noise control allowed with one AirPod in"); }
         link.Send(AapPackets.ListeningMode(mode));
         aap.ListeningMode = mode;
         RenderPopup();
     }
+
+    void SendSwitch(int id, bool on) { link.Send(AapPackets.Switch(id, on)); aap.Settings[id] = on ? 1 : 2; }
+
+    // Only modes these AirPods will really accept get a button.
+    static readonly HashSet<int> AdaptiveModels = new HashSet<int> { 0x2014, 0x2024, 0x2027, 0x201B, 0x202D };
+    static readonly HashSet<int> OffNeedsAllowing = new HashSet<int> { 0x2014, 0x2024, 0x2027 };
+    bool AdaptiveOk
+    {
+        get
+        {
+            if (OverEar) return model != 0x200A && model != 0x201F && aap.Model != "A2096" && aap.Model != "A3184";
+            return AdaptiveModels.Contains(model) || !Models.ContainsKey(model);
+        }
+    }
+    bool OffOk
+    {
+        get
+        {
+            int v = aap.Setting(AapPackets.AllowOff);
+            return aap.ListeningMode == 1 || v == 1 || (v != 2 && !OffNeedsAllowing.Contains(model));
+        }
+    }
+    bool ModesShown { get { return AapFresh && aap.ListeningMode > 0; } }
+
+    // Ctrl+Alt+N: the next mode, in the order the card shows them
+    void NextMode()
+    {
+        if (!ModesShown) { Log("noise control shortcut: not available now"); return; }
+        SetListeningMode(Next(OffOk, AdaptiveOk, aap.ListeningMode)); popup.ShowNear(false, 2.5);
+    }
+    static int Next(bool off, bool adaptive, int m)
+    {
+        do m = m % 4 + 1; while ((m == 1 && !off) || (m == 4 && !adaptive));
+        return m;
+    }
+
+    // ---- Smart listening: one switch for Adaptive noise control, Personalized Volume and Conversation Awareness.
+    // The settings live in the AirPods, so the switch shows what they say and follows changes made on the iPhone.
+    // Switching it off puts back what was there before.
+    bool serviceUp, smartSaved; bool? smartPending; int smartWasMode = -1, smartWasVolume = -1;
+    bool SmartOn { get { return smartPending ?? smartSaved; } }
+    int SmartState { get { return OverEar && !AdaptiveOk ? 0 : !OverEar && Models.ContainsKey(model) && !AdaptiveModels.Contains(model) ? 0 : serviceUp ? 1 : 2; } }   // 0 these AirPods can't, 1 ready, 2 needs the hand-over service
+
+    void SetSmart(bool on)
+    {
+        if (!AapFresh || aap.ListeningMode < 0) smartPending = on;      // sent as soon as the AirPods are here
+        else ApplySmart(on);
+        SaveSettings();
+        if (popup != null) RenderPopup();
+    }
+
+    void ApplySmart(bool on)
+    {
+        smartPending = null; smartSaved = on;
+        if (on)
+        {
+            smartWasMode = aap.ListeningMode; smartWasVolume = aap.Setting(AapPackets.PersonalizedVolume);
+            SendSwitch(AapPackets.Conversation, true); SendSwitch(AapPackets.PersonalizedVolume, true);
+            SetListeningMode(4);
+        }
+        else
+        {
+            SendSwitch(AapPackets.Conversation, false);
+            if (smartWasVolume != 1) SendSwitch(AapPackets.PersonalizedVolume, false);
+            if (aap.ListeningMode == 4 && smartWasMode >= 1 && smartWasMode <= 3) SetListeningMode(smartWasMode);
+        }
+        Log("smart listening " + (on ? "on" : "off"));
+    }
+
+    void OnAapSetting()
+    {
+        if (smartPending != null && AapFresh && aap.ListeningMode > 0) { ApplySmart(smartPending.Value); SaveSettings(); }
+        int v = aap.Setting(AapPackets.Conversation);
+        if (smartPending == null && v > 0 && (v == 1) != smartSaved) { smartSaved = v == 1; SaveSettings(); }
+    }
+
+    // ---- you're talking: everything playing here goes down, and comes back when you stop
+    DateTime duckUntil = DateTime.MinValue;
+    string DuckPath { get { return System.IO.Path.Combine(dir, "ducked.txt"); } }
+    void OnTalking(DateTime now)
+    {
+        int lv = aap.Conversation;
+        if (lv == 1 || lv == 2)
+        {
+            if (!wasConnected || !podsActive || micCallApp != null) return;   // not on this PC, or it's a call
+            duckUntil = now.AddSeconds(30);
+            if (!AudioActivity.IsDucked) Task.Run(() => { int n = AudioActivity.Duck(0.25f, DuckPath); if (n > 0) Log("you're talking: " + n + " turned down"); });
+        }
+        else if (lv == 3 || lv >= 8) StopDucking();
+    }
+    void StopDucking()
+    {
+        duckUntil = DateTime.MinValue;
+        Task.Run(() => { if (AudioActivity.IsDucked) { AudioActivity.Unduck(DuckPath); Log("volume back up"); } });
+    }
+
+    // ---- keep a link awake with silence when it matters (runs on the sense thread)
+    AudioRouting.Silence silence; DateTime silenceTriedAt = DateTime.MinValue; volatile string micAnyApp;
+    void KeepAwake()
+    {
+        var now = DateTime.Now; string want = null, why = null;
+        if (hfIsOn && linkedHere && (micCallApp != null || (hfMode == "on" && micAnyApp != null)))
+        {
+            // The AirPods end a call the PC sends no sound into after ~3 s.
+            if (silence != null && silenceCall && !silence.Ended) return;
+            if ((now - silenceTriedAt).TotalSeconds < 2) return;
+            string hc; AudioRouting.FindHandsFree(container, out want, out hc); why = "call link kept open";
+        }
+        else if (podsActive && wasConnected && (now - lastSound).TotalMinutes < 3 && Popup.FullScreenBusy()) { want = podsEp; why = "kept awake for the full-screen app"; }
+        if (silence != null && (silence.Ended || silence.Id != want)) { silence.Stop(); silence = null; }
+        if (want == null || silence != null || (now - silenceTriedAt).TotalSeconds < 2) return;
+        silenceTriedAt = now; silenceCall = want != podsEp;
+        silence = new AudioRouting.Silence(want);
+        Log(why);
+    }
+    bool silenceCall;
 
     // AAP battery (1%) when it's recent, else the BLE values
     PodState WithAapBattery(PodState s)
