@@ -44,8 +44,9 @@ partial class App
         says(p, 0x28, 2); ok("follows the iPhone: off", !p.SmartOn);
         ok("nothing is sent just for following", sent.Count == 0);
         p = make(0x2027); p.link.AapOpen = false; p.SetSmart(true); ok("AirPods away: remembered, nothing sent", sent.Count == 0 && p.SmartOn);
-        p.link.AapOpen = true; says(p, 0x28, 2); ok("waits for the noise control mode", sent.Count == 0 && p.SmartOn);
-        says(p, 0x0D, 2); ok("sent when they arrive: " + all(), all() == "28=1 26=1 0D=4" && p.smartPending == null);
+        p.link.AapOpen = true; says(p, 0x0D, 2); says(p, 0x28, 2); ok("waits until they've reported everything", sent.Count == 0 && p.SmartOn);
+        says(p, 0x26, 1); ok("then sent, and still shown as on: " + all(), all() == "28=1 26=1 0D=4" && p.smartPending == null && p.SmartOn && p.smartSaved && p.smartWasVolume == 1);
+        p.lastAapOpen = true; p.link.AapOpen = false; p.OnLinkStatus(); ok("their settings are asked afresh after a disconnect", !p.SmartReady && p.SmartOn);
 
         p = make(0x2027); says(p, 0x0D, 3); says(p, 0x1B, 2); p.aap.Parse(new byte[] { 4, 0, 4, 0, 6, 0, 0, 2 });
         p.SetListeningMode(2); ok("one AirPod in: noise cancelling is allowed first: " + all(), all() == "1B=1 0D=2");

@@ -93,7 +93,7 @@ partial class App
         if (link.AapOpen == lastAapOpen) return;
         lastAapOpen = link.AapOpen;
         Log("AAP channel " + (link.AapOpen ? "open" : "closed"));
-        if (!link.AapOpen) { aap.OwnsConnection = -1; greetedHosts.Clear(); }
+        if (!link.AapOpen) { aap.OwnsConnection = -1; aap.ListeningMode = -1; aap.Settings.Clear(); greetedHosts.Clear(); }   // they report afresh next time
         else
         {
             link.Send(AapPackets.RequestConnectedDevices());
@@ -398,9 +398,13 @@ partial class App
     bool SmartOn { get { return smartPending ?? smartSaved; } }
     int SmartState { get { return OverEar && !AdaptiveOk ? 0 : !OverEar && Models.ContainsKey(model) && !AdaptiveModels.Contains(model) ? 0 : serviceUp ? 1 : 2; } }   // 0 these AirPods can't, 1 ready, 2 needs the hand-over service
 
+    // The AirPods report their settings one by one when the channel opens (AirPods Pro 3: mode, conversation, then volume). Acting on
+    // the first would lose what to put back, and the late "conversation off" would then look like a change of mind.
+    bool SmartReady { get { return AapFresh && aap.ListeningMode > 0 && aap.Setting(AapPackets.Conversation) > 0 && aap.Setting(AapPackets.PersonalizedVolume) > 0; } }
+
     void SetSmart(bool on)
     {
-        if (!AapFresh || aap.ListeningMode < 0) smartPending = on;      // sent as soon as the AirPods are here
+        if (!SmartReady) smartPending = on;      // sent as soon as the AirPods are here and have said how they're set
         else ApplySmart(on);
         SaveSettings();
         if (popup != null) RenderPopup();
@@ -426,7 +430,7 @@ partial class App
 
     void OnAapSetting()
     {
-        if (smartPending != null && AapFresh && aap.ListeningMode > 0) { ApplySmart(smartPending.Value); SaveSettings(); }
+        if (smartPending != null && SmartReady) { ApplySmart(smartPending.Value); SaveSettings(); }
         int v = aap.Setting(AapPackets.Conversation);
         if (smartPending == null && v > 0 && (v == 1) != smartSaved) { smartSaved = v == 1; SaveSettings(); }
     }
